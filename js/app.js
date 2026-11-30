@@ -37,13 +37,11 @@ window.EclipseApp = {
     this.bindQolControls();
     this.initMotion();
 
-    // Do not render cached team data until the server confirms whether the
-    // private viewer gate is enabled. The HTML starts access-locked so there
-    // is no one-frame localStorage flash before this check completes.
-    await this.authManager.validateSession();
-    const hasViewerAccess = this.authManager.ensureViewerAccess
-      ? await this.authManager.ensureViewerAccess({ mandatory: true })
-      : true;
+    return this.openTeamSpace();
+  },
+
+  async openTeamSpace() {
+    const hasViewerAccess = await this.authManager.ensureViewerAccess({ onRetry: () => this.openTeamSpace() });
     if (!hasViewerAccess) return;
     document.documentElement.classList.remove('access-locked');
     document.getElementById('accessBootstrap')?.setAttribute('hidden', '');
@@ -609,6 +607,7 @@ window.EclipseApp = {
 
   bindKeyboardShortcuts() {
     document.addEventListener('keydown', (e) => {
+      if (document.documentElement.dataset.viewerAccess === 'locked') return;
       if (e.key === 'Escape') {
         const hotkeys = document.getElementById('hotkeysDialog');
         if (hotkeys?.open) {
@@ -882,9 +881,30 @@ window.EclipseApp = {
 
   RELEASES: [
     {
+      "version": "v2.45.0",
+      "date": "2026-11-30",
+      "badge": "Hozirgi versiya",
+      "title": "Match saqlash va Telegram qoralamalari",
+      "sections": [
+        {
+          "title": "Matchlar va kirish",
+          "icon": "fa-clipboard-check",
+          "badge": "Yangilanishlar",
+          "items": [
+            "Bir xil BattleID bitta rasmiy matchga bog‘lanadi. Qo‘shimcha skandagi farqlarni kapitan solishtirib tasdiqlashi mumkin.",
+            "Match saqlanganda tasdiq darhol chiqadi. Javob uzilsa, qayta yuborish saqlangan yozuvni qaytaradi.",
+            "Kapitan sessiyasi vaqtinchalik aloqa xatosida saqlanadi. Qayta urinish Telegram havolasidagi o‘sha qoralamani ochadi.",
+            "Scoreboard’dan o‘qilgan gold tasdiqlashda saqlanadi. Batch juftlashda qolgan rasmlar navbatda turadi.",
+            "Mavjud matchni tahrirlashda qayta urinish match ID’si va mahalliy izohlarni tiklaydi.",
+            "Telegram yuboruvchini qayd etadi, /qoralama orqali holatni ko‘rsatadi va vaqtinchalik uzilish haqida xabar beradi."
+          ]
+        }
+      ]
+    },
+    {
       "version": "v2.44.0",
       "date": "2026-11-19",
-      "badge": "Hozirgi versiya",
+      "badge": "Oldingi versiya",
       "title": "Match kiritish va tekshirish",
       "sections": [
         {
@@ -1315,6 +1335,7 @@ window.EclipseApp = {
   },
 
   navigate(pageId, { submissionId = null } = {}) {
+    if (document.documentElement.dataset.viewerAccess === 'locked') return;
     // The old hand-maintained hero page is retired; Hero Dossier now lives
     // inside the canonical, automatically synced Meta Lab.
     if (pageId === 'heroes') pageId = 'meta-lab';

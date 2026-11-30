@@ -22,7 +22,7 @@ GitHub Actions (Eclipse CI)        Vercel Production Build
 ```
 
 1. **Trigger:** Any commit or pull request merged into `main` automatically triggers both GitHub Actions and Vercel's native deployment runner.
-2. **Dual Independent Gates:** GitHub and Vercel run the exact same verification suite independently. Vercel never publishes if `npm run build` fails.
+2. **Dual Independent Gates:** GitHub and Vercel both run the offline build gate. GitHub also opens the generated app in headless Chrome and tests linked-draft recovery and match saving with local fixtures. Vercel never publishes if `npm run build` fails.
 3. **Atomic Production Deployment:** Successful Vercel builds swap traffic to the new deployment instantly. Failed builds leave the previous healthy deployment live with zero downtime.
 4. **Secret-Free Pull Requests:** Pull requests from contributors run the complete test suite in a sandboxed, secret-free environment. Production secrets (Redis tokens, Gemini keys, Telegram secrets) are never exposed to PR builds.
 
@@ -47,6 +47,9 @@ npm run ci
 
 # 4. Generate the production static directory (public/)
 npm run build
+
+# 5. Verify the built app in Chrome at mobile and desktop sizes
+npm run test:browser
 ```
 
 ---

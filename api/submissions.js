@@ -1,4 +1,4 @@
-import { applyVerifiedHeroMatches, mergeRosterScanStats } from '../lib/ocr-evidence.js';
+import { applyVerifiedHeroMatches } from '../lib/ocr-evidence.js';
 import { buildMedalDetail } from '../lib/ocr-details.js';
 import crypto from 'crypto';
 import { isProgressRequest, progressRequest } from '../lib/progress-api.js';
@@ -6,7 +6,7 @@ import { QUALITY_FILE, qualityEvent, readQuality, recordQuality } from '../lib/s
 import { cleanBattleId } from '../js/batch-model.js';
 import { cleanText, cleanId, cleanDate, parseDuration, escapeHtml } from '../lib/utils.js';
 import { createSessionSecurity } from '../lib/session-security.js';
-import { telegramSecretMatches } from '../lib/telegram-security.js';
+import { getTelegramCaptainId, telegramSecretMatches } from '../lib/telegram-security.js';
 import { readTeamFiles, writeTeamFiles, withTeamTransaction, isTursoConfigured } from '../lib/team-store.js';
 import { createRedisStore, MLBB_KEYS } from '../lib/mlbb/store.js';
 import {
@@ -16,6 +16,7 @@ import {
   isViewerGateRequested,
   verifySession
 } from './auth.js';
+import { fingerprint as canonicalFingerprint } from '../lib/match-history.js';
 import { normalisePayload } from './sync.js';
 import { normaliseAwardEvidence } from '../lib/match-awards.js';
 import { configuredOcrModels, ocrProviderFailure, OCR_PROVIDER_DEADLINE_MS } from '../lib/ocr-provider.js';
@@ -36,6 +37,7 @@ import {
 const GIST_ID = process.env.GIST_ID;
 const SESSION_SECRET = process.env.SESSION_SECRET;
 const DATA_FILE = 'eclipse_data.json';
+const RECEIPT_FILE = 'eclipse_submission_receipts.json';
 const SUBMISSION_PREFIX = 'eclipse_submission_';
 const SUBMISSION_STATUSES = new Set(['pending', 'approved', 'rejected']);
 const SUBMISSION_SOURCES = new Set(['manual', 'ocr']);
@@ -159,8 +161,38 @@ function bearerToken(req) {
 function identityHash(identity, secret = SESSION_SECRET) {
   if (!identity) return '';
   const secretKey = secret || process.env.SESSION_SECRET || process.env.ADMIN_PASSWORD || process.env.TELEGRAM_BOT_TOKEN || 'eclipse-session-secret-salt-32b';
-  const subject = identity.role === 'viewer' ? `viewer:${identity.voterId}` : `admin:${identity.user || 'admin'}`;
+  const subject = identity.role === 'viewer' ? `viewer:${identity.voterId}` : `${identity.role}:${identity.user || 'admin'}`;
   return crypto.createHmac('sha256', secretKey).update(subject).digest('hex');
+}
+
+function ownedByTelegram(record, senderId) {
+  return ['telegram', 'admin'].some(role => record.submitter.identityHash === identityHash({ role, user: `tg_${senderId}` }));
+}
+
+function withSaveReceipt(req, identity, save) {
+  return queueMutation(async () => {
+    const key = cleanId(req.body?.idempotencyKey, 120);
+    if (!key) return { result: await save(), replayed: false };
+    const files = await readTeamFiles();
+    const receipts = files[RECEIPT_FILE] ? JSON.parse(files[RECEIPT_FILE].content) : [];
+    const receiptId = canonicalFingerprint([identityHash(identity), key]);
+    const requestHash = canonicalFingerprint([req.method, req.body]);
+    const previous = receipts.find(receipt => receipt.id === receiptId);
+    if (previous) {
+      if (previous.requestHash !== requestHash) fail('Bu saqlash kaliti boshqa o‘zgarishga tegishli.', 'SAVE_KEY_CONFLICT', 409);
+      const bundle = await readBundle();
+      const submission = previous.submissionId ? findSubmission(bundle, previous.submissionId) : null;
+      const match = bundle.officialData.matches.find(item => item.id === (previous.matchId || submission?.review?.officialMatchId));
+      if (!match && !submission) fail('Avval saqlangan yozuv endi mavjud emas.', 'SAVED_RECORD_UNAVAILABLE', 410);
+      const reviewRequired = Boolean(previous.reviewRequired && submission?.status === 'pending');
+      return { result: { submission, match, reviewRequired, revision: bundle.officialData.revision }, replayed: true };
+    }
+    const result = await save();
+    receipts.push({ id: receiptId, requestHash,
+      submissionId: result.submission?.id, matchId: result.match?.id, reviewRequired: result.reviewRequired === true });
+    await writeFiles({ [RECEIPT_FILE]: { content: JSON.stringify(receipts.slice(-250)) } });
+    return { result, replayed: false };
+  });
 }
 
 async function requireAccess(req, res) {
@@ -252,12 +284,12 @@ export function normalisePracticeDraft(raw, officialData = {}, options = {}) {
       assists,
       inGameScore,
       ...(source.entryMode === 'full' ? extendedStats(row, true)
-        : options.allowUnresolvedHero && row.goldEarned != null ? { goldEarned: extendedStats(row, true).goldEarned } : {}),
+        : row.goldEarned != null ? { goldEarned: extendedStats(row, true).goldEarned } : {}),
       medal: MEDALS.has(medalValue) ? medalValue : null
     };
   });
 
-  const claimedPlayerId = cleanId(source.claimedPlayerId || source.submittedByPlayerId);
+  const claimedPlayerId = options.telegramAuthor && !options.adminAuthor ? 'telegram' : cleanId(source.claimedPlayerId || source.submittedByPlayerId);
   const fullFields = fullDraftFields(source, true);
   if (fullFields.entryMode) {
     if (fullFields.guestStats.length + rows.length > 5) fail('Guestlar bilan birga ko‘pi bilan 5 qatnashchi bo‘lishi mumkin');
@@ -268,8 +300,8 @@ export function normalisePracticeDraft(raw, officialData = {}, options = {}) {
     if (fullFields.substitutes.some(id => !rosterById.has(id) || seenPlayers.has(id))) fail('Zaxira o‘yinchisi rosterda bo‘lishi va matchda qatnashmagan bo‘lishi kerak');
   }
   const adminAuthor = options.adminAuthor && claimedPlayerId === 'admin';
-  if (!adminAuthor && !rosterById.has(claimedPlayerId)) fail('Kim yuborayotganini rosterdan tanlang');
-  if (!adminAuthor && !seenPlayers.has(claimedPlayerId)) fail('Yuboruvchi match qatnashchilari ichida bo‘lishi kerak');
+  if (!options.telegramAuthor && !adminAuthor && !rosterById.has(claimedPlayerId)) fail('Kim yuborayotganini rosterdan tanlang');
+  if (!options.telegramAuthor && !adminAuthor && !seenPlayers.has(claimedPlayerId)) fail('Yuboruvchi match qatnashchilari ichida bo‘lishi kerak');
   const scope = playerStats.length === 5 ? 'team5' : playerStats.length === 1 ? 'individual' : 'squad';
   return {
     date,
@@ -286,7 +318,7 @@ export function normalisePracticeDraft(raw, officialData = {}, options = {}) {
       : `${Math.floor(durationSeconds / 60)}:${String(durationSeconds % 60).padStart(2, '0')}`,
     notes: cleanText(source.notes, 500),
     claimedPlayerId,
-    claimedPlayerName: adminAuthor ? 'Captain' : cleanText(rosterById.get(claimedPlayerId)?.name, 80),
+    claimedPlayerName: adminAuthor ? 'Captain' : options.telegramAuthor?.displayName || cleanText(rosterById.get(claimedPlayerId)?.name, 80),
     playerStats
   };
 }
@@ -294,7 +326,7 @@ export function normalisePracticeDraft(raw, officialData = {}, options = {}) {
 export function probableMatchIds(draft, matches = []) {
   const key = row => String(row?.heroUsed || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   return matches.filter(match => {
-    if (cleanBattleId(draft.sourceBattleId) && draft.sourceBattleId === match.sourceBattleId) return true;
+    if (battleId(draft) && battleId(match)) return sameBattle(draft, match);
     if (match.date !== draft.date || match.result !== draft.result || match.matchType !== draft.matchType) return false;
     if (match.durationSeconds && draft.durationSeconds && Math.abs(match.durationSeconds - draft.durationSeconds) > 30) return false;
     const overlapping = (draft.playerStats || []).map(row => [row, (match.playerStats || []).find(other => other.playerId === row.playerId)]).filter(([, other]) => other);
@@ -303,8 +335,14 @@ export function probableMatchIds(draft, matches = []) {
   }).map(match => match.id);
 }
 
-export function matchIdentityFingerprint(draft) {
+const battleId = draft => cleanBattleId(draft?.sourceBattleId);
+const sameBattle = (first, second) => Boolean(battleId(first) && battleId(first) === battleId(second));
+const comparableFingerprint = (first, second) => !(battleId(first) && battleId(second))
+  && matchIdentityFingerprint(first, { legacy: true }) === matchIdentityFingerprint(second, { legacy: true });
+
+export function matchIdentityFingerprint(draft, { legacy = false } = {}) {
   const canonical = {
+    ...(!legacy && battleId(draft) ? { battleId: battleId(draft) } : {}),
     date: draft?.date || '',
     matchType: draft?.matchType || '',
     result: draft?.result || '',
@@ -325,9 +363,14 @@ export function matchIdentityFingerprint(draft) {
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
-export function practiceFingerprint(draft) {
-  const identity = matchIdentityFingerprint(draft);
-  if (draft?.entryMode !== 'full') return identity;
+export function practiceFingerprint(draft, options) {
+  const compared = matchIdentityFingerprint(draft, options);
+  const identity = !options?.legacy && battleId(draft) ? canonicalFingerprint([compared, scoreboardTotals(draft)]) : compared;
+  if (draft?.entryMode !== 'full') {
+    if (options?.legacy || !battleId(draft)) return identity;
+    const gold = draft.playerStats.map(row => [row.playerId, row.goldEarned ?? null]).sort(([a], [b]) => a.localeCompare(b));
+    return canonicalFingerprint([identity, gold]);
+  }
   return crypto.createHash('sha256').update(JSON.stringify({ identity,
     ...fullDraftFields(draft),
     participants: [...draft.playerStats].sort((a, b) => a.playerId.localeCompare(b.playerId)).map(row => ({ playerId: row.playerId, ...extendedStats(row) }))
@@ -356,6 +399,60 @@ export function isSameMatchCandidate(first, second) {
   const setA = new Set(playersA);
   const common = playersB.filter(id => setA.has(id));
   return common.length >= 1 && (common.length === playersA.length || common.length === playersB.length);
+}
+
+const MATCH_EVIDENCE = ['date', 'result', 'matchType', 'durationSeconds', 'teamKills', 'enemyKills', 'teamTurrets'];
+const PLAYER_EVIDENCE = ['heroUsed', 'rolePlayed', 'kills', 'deaths', 'assists', 'inGameScore', 'medal', ...Object.keys(EXTENDED_METRICS), 'savage', 'maniac', 'afk', 'highlightNotes', 'highlightOverflow'];
+
+function mergeBattleEvidence(previous, incoming, preferIncoming = false) {
+  const conflicts = [];
+  const present = value => value !== null && value !== undefined && value !== '' && (!Array.isArray(value) || value.length > 0);
+  const mergeFields = (saved, scanned, fields, player = '') => {
+    const merged = { ...saved };
+    for (const field of fields) {
+      if (!present(scanned[field])) continue;
+      if (present(saved[field]) && JSON.stringify(saved[field]) !== JSON.stringify(scanned[field])) {
+        conflicts.push({ player, field, saved: saved[field], scanned: scanned[field] });
+        if (!preferIncoming) continue;
+      }
+      merged[field] = scanned[field];
+    }
+    return merged;
+  };
+  const draft = mergeFields(previous, incoming, MATCH_EVIDENCE);
+  const byPlayer = new Map((incoming.playerStats || []).map(row => [row.playerId, row]));
+  draft.playerStats = (previous.playerStats || []).map(row => {
+    const scanned = byPlayer.get(row.playerId);
+    byPlayer.delete(row.playerId);
+    if (!scanned) return row;
+    const merged = mergeFields(row, scanned, PLAYER_EVIDENCE, row.playerName || row.playerId);
+    if (merged.heroUsed !== row.heroUsed) Object.assign(merged, normaliseHeroReference(scanned));
+    if (merged.rolePlayed !== row.rolePlayed) merged.roleSource = scanned.roleSource;
+    return merged;
+  });
+  draft.playerStats.push(...[...byPlayer.values()].filter(row => [row.kills, row.deaths, row.assists].every(Number.isInteger)));
+  const participants = draft.playerStats.length;
+  const guests = draft.guestStats || [];
+  if (participants + guests.length > 5) fail('Tarkiblar zid. Avval jamoadosh va guest qatorlarini tuzating.', 'BATTLE_ROSTER_CONFLICT', 409);
+  draft.substitutes = (draft.substitutes || []).filter(id => !draft.playerStats.some(row => row.playerId === id));
+  draft.scope = participants === 5 ? 'team5' : participants === 1 ? 'individual' : 'squad';
+  draft.entryMode = previous.entryMode === 'full' || incoming.entryMode === 'full' ? 'full' : 'practice_lite';
+  draft.durationFormatted = Number.isInteger(draft.durationSeconds)
+    ? `${Math.floor(draft.durationSeconds / 60)}:${String(draft.durationSeconds % 60).padStart(2, '0')}` : null;
+  return { draft, conflicts };
+}
+
+function battleReviewInfo(record, matches) {
+  const incoming = record.review.correctedDraft || record.draft;
+  return matches.filter(match => sameBattle(match, incoming)).map(match => {
+    try {
+      const { conflicts } = mergeBattleEvidence(match, incoming);
+      return { id: match.id, updatedAt: match.updatedAt, conflicts };
+    } catch (error) {
+      if (error.code !== 'BATTLE_ROSTER_CONFLICT') throw error;
+      return { id: match.id, updatedAt: match.updatedAt, conflicts: [], rosterConflict: true };
+    }
+  });
 }
 
 export function submissionFileName(fingerprint) {
@@ -428,7 +525,7 @@ export function normaliseSubmission(raw, filename = '') {
   const createdAt = asIso(source.createdAt);
   const reviewRows = identityReviewRows(source.quality?.identityReviewRows);
   const draft = normaliseStoredDraft(source.draft);
-  if (practiceFingerprint(draft) !== fingerprint) return null;
+  if (practiceFingerprint(draft) !== fingerprint && practiceFingerprint(draft, { legacy: true }) !== fingerprint) return null;
   return {
     schemaVersion: source.schemaVersion,
     id,
@@ -438,13 +535,19 @@ export function normaliseSubmission(raw, filename = '') {
     idempotencyKey: cleanId(source.idempotencyKey, 120),
     submitter: {
       identityHash: identity,
-      role: source.submitter?.role === 'admin' ? 'admin' : 'viewer',
+      role: ['admin', 'telegram'].includes(source.submitter?.role) ? source.submitter.role : 'viewer',
+      ...(source.submitter?.telegram ? { telegram: {
+        displayName: cleanText(source.submitter.telegram.displayName, 80) || 'Telegram foydalanuvchisi',
+        rosterPlayerId: cleanId(source.submitter.telegram.rosterPlayerId)
+      } } : {}),
       claimedPlayerId: cleanId(source.submitter?.claimedPlayerId),
       claimedPlayerName: cleanText(source.submitter?.claimedPlayerName, 80)
     },
     draft,
     quality: {
       ...(reviewRows.length ? { identityReviewRows: reviewRows } : {}),
+      ...(Array.isArray(source.quality?.scanConflicts) && source.quality.scanConflicts.length
+        ? { scanConflicts: source.quality.scanConflicts.slice(0, 100) } : {}),
       possibleMatchIds: (Array.isArray(source.quality?.possibleMatchIds) ? source.quality.possibleMatchIds : []).map(id => cleanId(id)).filter(Boolean),
       reviewIssues: Array.isArray(source.quality?.reviewIssues)
         ? source.quality.reviewIssues.slice(0, 12).map(issue => cleanText(issue, 80)).filter(Boolean)
@@ -464,10 +567,13 @@ export function normaliseSubmission(raw, filename = '') {
 export function toOfficialMatch(submission, officialData = {}, now = new Date().toISOString()) {
   const normalizedSubmission = normaliseSubmission(submission);
   if (!normalizedSubmission) fail('Submission yozuvi buzilgan', 'INVALID_STORED_SUBMISSION', 500);
+  if (normalizedSubmission.quality.scanConflicts?.length) {
+    fail('Skan raqamlari farq qiladi. Saytda farqlarni ko‘rib, matchni tuzatib tasdiqlang.', 'BATTLE_SCAN_REVIEW', 409);
+  }
   if (normalizedSubmission.quality.identityReviewRows?.length) {
     fail('Noaniq o‘yinchini saytda tanlab, matchni tuzatib tasdiqlang.', 'SUBMISSION_IDENTITY_REVIEW', 409);
   }
-  const draft = normalisePracticeDraft(normalizedSubmission.review.correctedDraft || normalizedSubmission.draft, officialData, { allowArchived: true, adminAuthor: normalizedSubmission.submitter.role === 'admin' });
+  const draft = normalisePracticeDraft(normalizedSubmission.review.correctedDraft || normalizedSubmission.draft, officialData, { allowArchived: true, adminAuthor: normalizedSubmission.submitter.role === 'admin', telegramAuthor: normalizedSubmission.submitter.telegram });
   const matchId = `practice_${normalizedSubmission.fingerprint.slice(0, 24)}`;
   return officialMatchFromDraft(draft, officialData, { id: matchId, sourceSubmissionId: normalizedSubmission.id, createdAt: normalizedSubmission.createdAt, updatedAt: now });
 }
@@ -508,7 +614,11 @@ export function officialMatchFromDraft(draft, officialData, metadata) {
   };
 }
 
-function toPublicSubmission(submission) {
+function toPublicSubmission(submission, matches = null) {
+  const draft = submission.review.correctedDraft || submission.draft;
+  const quality = matches && submission.status === 'pending'
+    ? { ...submission.quality, possibleMatchIds: probableMatchIds(draft, matches), battleReviews: battleReviewInfo(submission, matches) }
+    : submission.quality;
   return {
     id: submission.id,
     status: submission.status,
@@ -516,10 +626,11 @@ function toPublicSubmission(submission) {
     submitter: {
       role: submission.submitter.role,
       claimedPlayerId: submission.submitter.claimedPlayerId,
-      claimedPlayerName: submission.submitter.claimedPlayerName
+      claimedPlayerName: submission.submitter.claimedPlayerName,
+      ...(submission.submitter.telegram ? { telegram: submission.submitter.telegram } : {})
     },
     draft: submission.draft,
-    quality: submission.quality,
+    quality,
     review: submission.review,
     createdAt: submission.createdAt,
     updatedAt: submission.updatedAt
@@ -542,7 +653,7 @@ export async function readBundle({ withCatalog = false } = {}) {
     officialData.heroes = catalog.data.filter(hero => hero.availability !== 'unavailable');
   }
   const submissions = Object.entries(files)
-    .filter(([filename]) => filename.startsWith(SUBMISSION_PREFIX))
+    .filter(([filename]) => /^eclipse_submission_[a-f0-9]{64}\.json$/.test(filename))
     .map(([filename, file]) => {
       try {
         return normaliseSubmission(JSON.parse(file?.content || ''), filename);
@@ -565,7 +676,7 @@ function findSubmission(bundle, id) {
   return bundle.submissions.find(item => item.id === cleanId(id)) || null;
 }
 
-function responseList(submissions, statusFilter = null) {
+function responseList(submissions, statusFilter = null, matches = null) {
   const counts = submissions.reduce((result, item) => {
     result[item.status] = (result[item.status] || 0) + 1;
     result.total += 1;
@@ -577,7 +688,7 @@ function responseList(submissions, statusFilter = null) {
     const byStatus = (priority[a.status] ?? 3) - (priority[b.status] ?? 3);
     return byStatus || Date.parse(a.createdAt) - Date.parse(b.createdAt);
   });
-  return { counts, submissions: ordered.map(toPublicSubmission) };
+  return { counts, submissions: ordered.map(item => toPublicSubmission(item, matches)) };
 }
 
 export async function createSubmission(req, identity, { allowUnresolvedHero = false, unresolvedRows = [] } = {}) {
@@ -595,17 +706,14 @@ export async function createSubmission(req, identity, { allowUnresolvedHero = fa
   if (ownPending >= MAX_PENDING_PER_IDENTITY) fail('Avval yuborilgan pending matchlar ko‘rib chiqilishini kuting', 'PENDING_LIMIT', 409);
   if (totalPending >= MAX_PENDING_TOTAL) fail('Submission navbati to‘lgan. Admin eski yozuvlarni ko‘rib chiqishi kerak', 'INBOX_FULL', 409);
 
-  const draft = normalisePracticeDraft({ ...(rawBody.draft || {}), claimedPlayerId: rawBody.claimedPlayerId }, bundle.officialData, { adminAuthor: identity.role === 'admin', allowUnresolvedHero });
+  const draft = normalisePracticeDraft({ ...(rawBody.draft || {}), claimedPlayerId: rawBody.claimedPlayerId }, bundle.officialData, { adminAuthor: identity.role === 'admin', telegramAuthor: identity.telegram, allowUnresolvedHero });
   const fingerprint = practiceFingerprint(draft);
   const filename = submissionFileName(fingerprint);
-  const identityFingerprint = matchIdentityFingerprint(draft);
-  const existingSubmission = bundle.submissions.find(item => item.fingerprint === fingerprint || (item.status !== 'rejected' && (matchIdentityFingerprint(item.review.correctedDraft || item.draft) === identityFingerprint || sameBattleRoster(draft, item.review.correctedDraft || item.draft))));
-  const existingOfficialMatch = bundle.officialData.matches.find(match => (
-    match.id === `practice_${fingerprint.slice(0, 24)}`
-    || match.sourceSubmissionId === submissionId(fingerprint)
-    || matchIdentityFingerprint(match) === identityFingerprint
-    || sameBattleRoster(draft, match)
-  ));
+  const existingSubmission = bundle.submissions.find(item => item.fingerprint === fingerprint
+    || (item.status !== 'rejected' && comparableFingerprint(draft, item.review.correctedDraft || item.draft)));
+  const existingOfficialMatch = bundle.officialData.matches.find(match =>
+    match.id === `practice_${fingerprint.slice(0, 24)}` || match.sourceSubmissionId === submissionId(fingerprint)
+    || comparableFingerprint(draft, match));
   if (existingOfficialMatch || (existingSubmission && existingSubmission.status !== 'rejected')) {
     fail('Bu match avval yuborilgan', 'DUPLICATE_SUBMISSION', 409);
   }
@@ -625,6 +733,7 @@ export async function createSubmission(req, identity, { allowUnresolvedHero = fa
     submitter: {
       identityHash: submitterHash,
       role: identity.role,
+      ...(identity.telegram ? { telegram: identity.telegram } : {}),
       claimedPlayerId: draft.claimedPlayerId,
       claimedPlayerName: draft.claimedPlayerName
     },
@@ -685,10 +794,13 @@ export async function approveSubmission(id, attempts = 3, options = {}) {
       }
       const now = new Date().toISOString();
       const match = toOfficialMatch(submission, bundle.officialData, now);
+      if (bundle.officialData.matches.some(item => item.id !== storedMatch?.id && sameBattle(item, match))) {
+        fail('Bu BattleID allaqachon statistikada bor. Saytda mavjud match bilan solishtiring.', 'BATTLE_ALREADY_SAVED', 409);
+      }
       if (!storedMatch && !options.allowProbableDuplicate && probableMatchIds(match, bundle.officialData.matches).length) {
         fail('O‘xshash match topildi. Navbatda mavjud matchga bog‘lang yoki alohida o‘yin ekanini tasdiqlang.', 'PROBABLE_DUPLICATE', 409);
       }
-      if (!storedMatch && bundle.officialData.matches.some(item => matchIdentityFingerprint(item) === matchIdentityFingerprint(match))) fail('Bu match statistikada bor', 'DUPLICATE_SUBMISSION', 409);
+      if (!storedMatch && bundle.officialData.matches.some(item => comparableFingerprint(item, match))) fail('Bu match statistikada bor', 'DUPLICATE_SUBMISSION', 409);
       const existing = storedMatch;
       const officialMatchId = existing?.id || match.id;
       const nextData = normalisePayload({
@@ -820,43 +932,19 @@ export async function upgradePendingSubmission(submissionIdOrFingerprint, fullDr
     if (submission.status !== 'pending') fail('Ushbu submission allaqachon ko‘rib chiqilgan', 'ALREADY_REVIEWED', 409);
 
     const prevDraft = submission.review?.correctedDraft || submission.draft;
-    if (!sameBattleRoster(fullDraft, prevDraft)
-      || (fullDraft.result && prevDraft.result && fullDraft.result !== prevDraft.result)
-      || (fullDraft.durationSeconds && prevDraft.durationSeconds && fullDraft.durationSeconds !== prevDraft.durationSeconds)) {
+    if (!sameBattle(fullDraft, prevDraft)) {
       fail('Qo‘shimcha rasm avvalgi matchga mos emas.', 'MISMATCHED_SCREENSHOTS', 409);
     }
-    const heroes = bundle.officialData?.heroes || [];
-
-    // Merge player stats (damage, turret, taken, gold, tf%, medals, savage, maniac, kda)
-    const updatedPlayerStats = mergeRosterScanStats(prevDraft.playerStats, fullDraft.playerStats);
-
-    const validGuests = (Array.isArray(fullDraft.guestStats) ? fullDraft.guestStats : (prevDraft.guestStats || []))
-      .filter(g =>
-        g.name &&
-        heroes.some(h => String(h.name).trim().toLowerCase() === String(g.heroUsed).trim().toLowerCase()) &&
-        Number.isInteger(g.kills) &&
-        Number.isInteger(g.deaths) &&
-        Number.isInteger(g.assists)
-      );
-
-    const mergedDraft = normalisePracticeDraft({
-      ...prevDraft,
-      sourceBattleId: cleanBattleId(fullDraft.sourceBattleId) || cleanBattleId(prevDraft.sourceBattleId),
-      teamKills: Number.isInteger(fullDraft.teamKills) ? fullDraft.teamKills : prevDraft.teamKills,
-      enemyKills: Number.isInteger(fullDraft.enemyKills) ? fullDraft.enemyKills : prevDraft.enemyKills,
-      durationSeconds: fullDraft.durationSeconds || prevDraft.durationSeconds,
-      durationFormatted: fullDraft.durationFormatted || prevDraft.durationFormatted,
-      mathVerified: fullDraft.mathVerified ?? prevDraft.mathVerified,
-      scope: updatedPlayerStats.length === 5 ? 'team5' : updatedPlayerStats.length === 1 ? 'individual' : 'squad',
-      entryMode: 'full',
-      guestStats: validGuests,
-      substitutes: prevDraft.substitutes || [],
-      playerStats: updatedPlayerStats
-    }, bundle.officialData, { adminAuthor: true, allowArchived: true, allowUnresolvedHero });
+    const { draft, conflicts } = mergeBattleEvidence(prevDraft, fullDraft);
+    const mergedDraft = normalisePracticeDraft(draft, bundle.officialData, {
+      adminAuthor: submission.submitter.role === 'admin', telegramAuthor: submission.submitter.telegram,
+      allowArchived: true, allowUnresolvedHero
+    });
 
     const now = new Date().toISOString();
     const updated = {
       ...submission,
+      quality: { ...submission.quality, scanConflicts: [...(submission.quality.scanConflicts || []), ...conflicts].slice(0, 100) },
       review: {
         ...submission.review,
         correctedDraft: mergedDraft
@@ -1019,30 +1107,71 @@ export async function createSubmissionFromTelegramPhoto({
     playerStats: matchedStats
   };
 
-  const senderId = sender?.id ? String(sender.id) : 'telegram_bot';
-  const identity = { role: 'admin', user: `tg_${senderId}` };
+  const senderId = String(sender?.id || '');
+  if (!/^[1-9]\d*$/.test(senderId)) photoFailure('Telegram yuboruvchisi tasdiqlanmadi.', 'TELEGRAM_SENDER_REQUIRED');
+  const isCaptain = senderId === getTelegramCaptainId();
+  let rosterPlayerId = '';
+  try {
+    const configured = JSON.parse(process.env.TELEGRAM_ROSTER_MAP || '{}');
+    rosterPlayerId = roster.find(player => player.id === configured?.[senderId])?.id || '';
+  } catch { /* A roster association is optional. */ }
+  const identity = { role: isCaptain ? 'admin' : 'telegram', user: `tg_${senderId}`,
+    telegram: { rosterPlayerId, displayName: cleanText([sender.first_name, sender.last_name].filter(Boolean).join(' ') || sender.username, 80) || 'Telegram foydalanuvchisi' } };
 
   if (hasDamage && hasDamageStats) {
     const latest = await readBundle();
     const pendingSub = latest.submissions.find(item => item.status === 'pending'
-      && sameBattleRoster(simulatedDraft, item.review?.correctedDraft || item.draft));
+      && (isCaptain || ownedByTelegram(item, senderId))
+      && sameBattle(simulatedDraft, item.review?.correctedDraft || item.draft));
 
-    if (pendingSub && (pendingSub.review?.correctedDraft || pendingSub.draft)?.entryMode !== 'full') {
-      const upgraded = await upgradePendingSubmission(pendingSub.id, simulatedDraft, { allowUnresolvedHero: true });
+    if (pendingSub && (!hasScoreboard || (pendingSub.review?.correctedDraft || pendingSub.draft)?.entryMode !== 'full')) {
+      const old = pendingSub.review.correctedDraft || pendingSub.draft;
+      const upgraded = await upgradePendingSubmission(pendingSub.id, { ...simulatedDraft, entryMode: 'full', date: old.date, matchType: old.matchType }, { allowUnresolvedHero: true });
       return { submission: upgraded, isUpgrade: true };
     }
     if (pendingSub && !hasScoreboard) return { submission: pendingSub, isUpgrade: false };
   }
 
-  if (!hasScoreboard) photoFailure('Bu Data skrinshoti uchun mos qoralama topilmadi. Avval Scoreboard rasmini yoki ikkala rasmni albom qilib yuboring.', 'TELEGRAM_SCOREBOARD_REQUIRED');
+  if (!hasScoreboard && hasDamage) {
+    const matches = bundle.officialData.matches.filter(match => sameBattle(match, simulatedDraft));
+    if (matches.length === 1) {
+      const [existing] = matches;
+      const { draft } = mergeBattleEvidence(existing, { ...simulatedDraft, entryMode: 'full', date: existing.date, matchType: existing.matchType }, true);
+      Object.assign(simulatedDraft, draft);
+    } else photoFailure('Bu Data skrinshoti uchun mos match topilmadi. Avval Scoreboard rasmini yuboring.', 'TELEGRAM_SCOREBOARD_REQUIRED');
+  } else if (!hasScoreboard) photoFailure('Bu Data skrinshoti uchun mos qoralama topilmadi. Avval Scoreboard rasmini yoki ikkala rasmni albom qilib yuboring.', 'TELEGRAM_SCOREBOARD_REQUIRED');
 
   const reviewIssues = [];
   if (matchedStats.some(player => !player.heroId)) reviewIssues.push('Qahramon aniqlanmadi. Tasdiqlashdan oldin qahramonni tanlang.');
   if (ocrData.players.some(player => player.identityReviewRequired)) reviewIssues.push('Bir IGN to‘liq o‘qilmadi. Roster qatorlarini skrinshotdan tekshiring.');
-  const simulatedReq = { body: { source: 'ocr', claimedPlayerId: matchedStats[0].playerId, draft: simulatedDraft, reviewIssues } };
+  const simulatedReq = { body: { source: 'ocr', claimedPlayerId: isCaptain ? 'admin' : 'telegram', draft: simulatedDraft, reviewIssues } };
   const unresolvedRows = ocrData.players.filter(player => player.identityReviewRequired);
   const submission = await queueMutation(() => createSubmission(simulatedReq, identity, { allowUnresolvedHero: true, unresolvedRows }));
   return { submission, isUpgrade: false };
+}
+
+export function telegramSubmissionHandlers() {
+  return {
+    approveSubmission: id => queueMutation(() => approveSubmission(id)),
+    rejectSubmission: (id, reason) => queueMutation(() => rejectSubmission(id, reason)),
+    correctSubmissionHero: (id, target, hero) => correctSubmissionHero(id, target, hero),
+    getSubmission: async (id) => {
+      try {
+        const bundle = await readBundle({ withCatalog: true });
+        return findSubmission(bundle, id);
+      } catch {
+        return null;
+      }
+    },
+    getMatches: async () => (await readBundle()).officialData.matches,
+    getPlayers: async () => (await readBundle()).officialData.players,
+    getOwnTelegramSubmission: async (id, senderId) => {
+      const record = findSubmission(await readBundle(), id);
+      if (!record) return null;
+      return ownedByTelegram(record, senderId) ? record : null;
+    },
+    createSubmissionFromPhoto: createSubmissionFromTelegramPhoto
+  };
 }
 
 export async function handleTelegramRoute(req, res) {
@@ -1101,36 +1230,7 @@ export async function handleTelegramRoute(req, res) {
       return res.status(400).json({ error: 'Update topilmadi' });
     }
 
-    const result = await handleTelegramWebhook(update, {
-      approveSubmission: (id) => queueMutation(() => approveSubmission(id, 3, { allowProbableDuplicate: true })),
-      rejectSubmission: (id, reason) => queueMutation(() => rejectSubmission(id, reason)),
-      correctSubmissionHero: (id, target, hero) => correctSubmissionHero(id, target, hero),
-      getSubmission: async (id) => {
-        try {
-          const bundle = await readBundle({ withCatalog: true });
-          return findSubmission(bundle, id);
-        } catch {
-          return null;
-        }
-      },
-      getMatches: async () => {
-        try {
-          const bundle = await readBundle();
-          return bundle.officialData?.matches || [];
-        } catch {
-          return [];
-        }
-      },
-      getPlayers: async () => {
-        try {
-          const bundle = await readBundle();
-          return bundle.officialData?.players || [];
-        } catch {
-          return [];
-        }
-      },
-      createSubmissionFromPhoto: createSubmissionFromTelegramPhoto
-    });
+    const result = await handleTelegramWebhook(update, telegramSubmissionHandlers());
 
     return res.status(200).json(result);
   } catch (err) {
@@ -1171,10 +1271,10 @@ export default async function handler(req, res) {
         const roster = identity.role === 'admin' && record.status === 'pending'
           ? bundle.officialData.players.map(({ id, name, realName, primaryRole, secondaryRole, aliases, active }) => ({ id, name, realName, primaryRole, secondaryRole, aliases, active }))
           : undefined;
-        return res.status(200).json({ submission: toPublicSubmission(record), ...(roster ? { roster } : {}) });
+        return res.status(200).json({ submission: toPublicSubmission(record, identity.role === 'admin' ? bundle.officialData.matches : null), ...(roster ? { roster } : {}) });
       }
       const statusFilter = req.query?.status || null;
-      return res.status(200).json(responseList(visible, statusFilter));
+      return res.status(200).json(responseList(visible, statusFilter, identity.role === 'admin' ? bundle.officialData.matches : null));
     }
 
     if (req.method === 'POST') {
@@ -1193,20 +1293,28 @@ export default async function handler(req, res) {
         });
         return res.status(200).json({ success: true });
       }
-      const rate = await security.checkAction(req, identity, 'submission', SUBMISSION_RATE_LIMIT, SUBMISSION_RATE_WINDOW_MS);
-      if (rate.limited) { res.setHeader('Retry-After', String(rate.retryAfter)); return res.status(429).json({ code: 'RATE_LIMITED', error: 'Juda ko‘p submission yuborildi. Keyinroq urinib ko‘ring.' }); }
+      const checkRate = async () => {
+        const rate = await security.checkAction(req, identity, 'submission', SUBMISSION_RATE_LIMIT, SUBMISSION_RATE_WINDOW_MS);
+        if (!rate.limited) return;
+        res.setHeader('Retry-After', String(rate.retryAfter));
+        fail('Juda ko‘p submission yuborildi. Keyinroq urinib ko‘ring.', 'RATE_LIMITED', 429);
+      };
       if (req.body?.action === 'save') {
         if (!await requireAdmin(req, res)) return;
-        const result = await queueMutation(async () => {
+        const { result } = await withSaveReceipt(req, identity, async () => {
+          await checkRate();
           const created = await createSubmission({ body: { ...req.body, claimedPlayerId: 'admin' } }, identity);
           if (created.quality.possibleMatchIds.length) return { submission: created, reviewRequired: true };
           return approveSubmission(created.id);
         });
-        return res.status(201).json({ success: true, ...result, submission: toPublicSubmission(result.submission) });
+        return res.status(201).json({ success: true, ...result, ...(result.submission ? { submission: toPublicSubmission(result.submission) } : {}) });
       }
-      const submission = await queueMutation(() => createSubmission(req, identity));
-      notifySubmissionCreated(submission).catch(() => {});
-      return res.status(201).json({ success: true, submission: toPublicSubmission(submission) });
+      const { result, replayed } = await withSaveReceipt(req, identity, async () => {
+        await checkRate();
+        return { submission: await createSubmission(req, identity) };
+      });
+      if (!replayed && result.submission) notifySubmissionCreated(result.submission).catch(() => {});
+      return res.status(201).json({ success: true, ...result, ...(result.submission ? { submission: toPublicSubmission(result.submission) } : {}) });
     }
 
     if (req.method === 'PATCH') {
@@ -1226,18 +1334,40 @@ export default async function handler(req, res) {
           if (!probableMatchIds(record.review.correctedDraft || record.draft, [match]).length) fail('Bu yozuvlar o‘xshash match sifatida topilmadi');
           const now = new Date().toISOString();
           const linked = { ...record, status: 'approved', updatedAt: now, review: { ...record.review, officialMatchId: match.id, reviewedAt: now, reason: 'Mavjud matchga bog‘landi. Raqamlar avtomatik almashtirilmadi.' } };
-          await writeFiles({ [submissionFileName(record.fingerprint)]: { content: JSON.stringify(linked) } });
-          return { submission: linked, match };
+          let savedMatch = match;
+          const files = { [submissionFileName(record.fingerprint)]: { content: JSON.stringify(linked) } };
+          if (req.body.merge === true) {
+            if (!sameBattle(record.review.correctedDraft || record.draft, match)) fail('Raqamlarni birlashtirish uchun BattleID mos bo‘lishi kerak.');
+            if (req.body.expectedMatchUpdatedAt !== match.updatedAt) fail('Match o‘zgargan. Farqlarni qayta ko‘ring.', 'MATCH_CONFLICT', 409);
+            if (record.quality.identityReviewRows?.length || record.quality.scanConflicts?.length) {
+              fail('Avval qoralamadagi noaniq qator va raqamlarni tuzating.', 'BATTLE_SCAN_REVIEW', 409);
+            }
+            const { draft, conflicts } = mergeBattleEvidence(match, record.review.correctedDraft || record.draft, req.body.useScannedValues === true);
+            if (conflicts.length && req.body.confirmDifferences !== true) fail('Farqlarni ko‘rib, saqlanadigan raqamlarni tanlang.', 'BATTLE_MERGE_CONFIRMATION', 409);
+            const next = normalisePayload({ ...bundle.officialData, revision: bundle.officialData.revision + 1,
+              lastMutationId: crypto.randomUUID(), updatedAt: now,
+              matches: bundle.officialData.matches.map(item => item.id === match.id ? { ...draft, updatedAt: now, ocrVerified: false } : item) });
+            savedMatch = next.matches.find(item => item.id === match.id);
+            linked.review.reason = 'BattleID bo‘yicha mavjud matchga ma’lumot qo‘shildi.';
+            files[submissionFileName(record.fingerprint)].content = JSON.stringify(linked);
+            files[DATA_FILE] = { content: JSON.stringify(next) };
+          }
+          await writeFiles(files);
+          return { submission: linked, match: savedMatch };
         });
         return res.status(200).json({ success: true, match: result.match, submission: toPublicSubmission(result.submission) });
       }
       if (action === 'edit_match') {
-        const result = await queueMutation(async () => {
+        const { result } = await withSaveReceipt(req, { role: 'admin' }, async () => {
           const bundle = await readBundle({ withCatalog: true });
           const existing = bundle.officialData.matches.find(match => match.id === id);
           if (!existing) fail('Match topilmadi', 'MATCH_NOT_FOUND', 404);
           if (existing.updatedAt !== req.body.expectedUpdatedAt) fail('Match boshqa qurilmada o‘zgargan. Yangilab qayta oching.', 'MATCH_CONFLICT', 409);
           const draft = normalisePracticeDraft(req.body.draft, bundle.officialData, { adminAuthor: true, allowArchived: true });
+          if (battleId(draft) && battleId(draft) !== battleId(existing)
+            && bundle.officialData.matches.some(match => match.id !== id && sameBattle(match, draft))) {
+            fail('Bu BattleID boshqa matchda saqlangan.', 'BATTLE_ALREADY_SAVED', 409);
+          }
           const now = new Date().toISOString();
           const edited = {
             ...existing,
@@ -1253,27 +1383,28 @@ export default async function handler(req, res) {
         });
         return res.status(200).json({ success: true, ...result });
       }
-      if (action === 'correct_approve') {
-        const result = await queueMutation(async () => {
+      if (action === 'correct_approve' || action === 'correct_draft') {
+        const { result } = await withSaveReceipt(req, { role: 'admin' }, async () => {
           const bundle = await readBundle({ withCatalog: true });
           const record = findSubmission(bundle, id);
           if (!record) fail('Submission topilmadi', 'SUBMISSION_NOT_FOUND', 404);
           if (record.status !== 'pending' || record.updatedAt !== req.body.expectedUpdatedAt) fail('Yozuv o‘zgargan. Navbatni yangilang', 'SUBMISSION_CONFLICT', 409);
-          const correctedDraft = normalisePracticeDraft({ ...req.body.draft, sourceBattleId: record.draft.sourceBattleId || req.body.draft?.sourceBattleId }, bundle.officialData, { adminAuthor: record.submitter.role === 'admin', allowArchived: true });
+          const correctedDraft = normalisePracticeDraft({ ...req.body.draft, sourceBattleId: record.draft.sourceBattleId || req.body.draft?.sourceBattleId }, bundle.officialData, { adminAuthor: record.submitter.role === 'admin', telegramAuthor: record.submitter.telegram, allowArchived: true });
           const unresolvedCount = record.quality.identityReviewRows?.length || 0;
           const currentDraft = record.review.correctedDraft || record.draft;
           if (unresolvedCount && correctedDraft.playerStats.length + (correctedDraft.guestStats?.length || 0)
               < currentDraft.playerStats.length + (currentDraft.guestStats?.length || 0) + unresolvedCount) {
             fail('Noaniq qatorlarga roster o‘yinchisi yoki Guest tanlang.', 'SUBMISSION_IDENTITY_REVIEW', 409);
           }
-          const duplicate = bundle.officialData.matches.some(match => match.sourceSubmissionId !== record.id && matchIdentityFingerprint(match) === matchIdentityFingerprint(correctedDraft));
+          const duplicate = bundle.officialData.matches.some(match => match.sourceSubmissionId !== record.id && comparableFingerprint(match, correctedDraft));
           if (duplicate) fail('Bu match statistikada bor', 'DUPLICATE_SUBMISSION', 409);
-          const updated = { ...record, quality: { ...record.quality, identityReviewRows: [] },
+          const updated = { ...record, quality: { ...record.quality, identityReviewRows: [], scanConflicts: [] },
             review: { ...record.review, correctedDraft }, updatedAt: new Date().toISOString() };
           await writeFiles({ [submissionFileName(record.fingerprint)]: { content: JSON.stringify(updated) } });
+          if (action === 'correct_draft') return { submission: updated, reviewRequired: true };
           return approveSubmission(id);
         });
-        return res.status(200).json({ success: true, ...result, submission: toPublicSubmission(result.submission) });
+        return res.status(200).json({ success: true, ...result, ...(result.submission ? { submission: toPublicSubmission(result.submission) } : {}) });
       }
       if (action === 'approve') {
         const result = await queueMutation(() => approveSubmission(id, 3, { allowProbableDuplicate: req.body.allowProbableDuplicate === true }));

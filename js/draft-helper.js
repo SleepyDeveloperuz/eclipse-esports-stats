@@ -867,7 +867,7 @@
       });
 
       document.addEventListener('keydown', (e) => {
-        if (e.defaultPrevented) return;
+        if (e.defaultPrevented || document.documentElement.classList.contains('access-locked')) return;
         const tag = e.target?.tagName?.toLowerCase();
         if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
         if (e.ctrlKey || e.metaKey || e.altKey) return;

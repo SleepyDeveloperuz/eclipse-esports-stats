@@ -78,6 +78,7 @@ function createCloud({
     window,
     localStorage,
     fetch: fetchImpl,
+    AbortSignal,
     navigator: { onLine: true },
     CustomEvent: class CustomEvent {},
     console,

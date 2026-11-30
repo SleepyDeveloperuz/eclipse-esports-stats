@@ -495,7 +495,7 @@ export class BatchUpload {
         } else if (name.includes('score') || name.includes('board') || name.includes('result')) {
           kind = 'scoreboard';
         } else {
-          kind = idx % 2 === 0 ? 'scoreboard' : 'damage';
+          kind = 'unknown';
         }
         return {
           index: idx,
@@ -510,93 +510,49 @@ export class BatchUpload {
 
     const grouped = groupBatchFiles(filesIndexed);
 
-    // If auto-grouping by exact Battle ID left 0 matches (e.g. no battle IDs or fallback):
-    if (grouped.matches.length === 0) {
-      if (files.length === 1) {
-        const f0 = filesIndexed[0];
-        grouped.matches.push({
-          battleId: f0.battleId || null,
-          score: f0,
-          damage: null,
-          date: f0.date || fallback.value,
-          duration: f0.duration || null,
-          result: f0.result || null
-        });
-        grouped.unresolved = [];
-      } else if (files.length === 2) {
-        const f0 = filesIndexed[0], f1 = filesIndexed[1];
-        const score = [f0, f1].find(f => f.kind === 'scoreboard') || f0;
-        const damage = [f0, f1].find(f => f.kind === 'damage' && f !== score) || (score === f0 ? f1 : f0);
-        grouped.matches.push({
-          battleId: score.battleId || damage.battleId || null,
-          score,
-          damage: damage === score ? null : damage,
-          date: score.date || damage.date || fallback.value,
-          duration: score.duration || damage.duration || null,
-          result: score.result || damage.result || null
-        });
-        grouped.unresolved = [];
-      } else if (files.length >= 2) {
-        const paired = new Set();
-        for (let i = 0; i < filesIndexed.length - 1; i += 2) {
-          const score = filesIndexed[i];
-          const damage = filesIndexed[i + 1];
-          paired.add(score.index);
-          paired.add(damage.index);
-          grouped.matches.push({
-            battleId: score.battleId || damage.battleId || null,
-            score,
-            damage,
-            date: score.date || damage.date || fallback.value,
-            duration: score.duration || damage.duration || null,
-            result: score.result || damage.result || null
-          });
-        }
-        grouped.unresolved = filesIndexed.filter(f => !paired.has(f.index)).map(f => ({
-          ...f,
-          reason: 'Jufti topilmadi. Qo‘lda birlashtirish orqali qo‘shing.'
-        }));
-      }
-    }
+    if (grouped.matches.length > 5) throw new Error('Bir batchda ko‘pi bilan 5 match.');
+    const matchType = this.container.querySelector('#batchType').value;
+    for (const group of grouped.matches) this.addItem(group, images, files, fallback.value, matchType);
 
     const unresolvedContainer = this.container.querySelector('#batchUnresolved');
-    if (unresolvedContainer) {
-      let unresolvedHtml = grouped.unresolved.map(f =>
-        `<p class="progress-note"><i class="fa-solid fa-triangle-exclamation"></i> <strong>${esc(files[f.index]?.name)}</strong>: ${esc(f.reason)}</p>`
-      ).join('');
-      if (grouped.unresolved.length >= 2) {
-        unresolvedHtml += `
-          <div style="margin-top:0.75rem;">
-            <button type="button" class="btn btn-secondary btn-sm" id="batchPairRemainingBtn" style="gap:0.4rem;">
-              <i class="fa-solid fa-link"></i> Qolgan ${grouped.unresolved.length} ta rasmni match sifatida birlashtirish
-            </button>
-          </div>`;
-      }
-      unresolvedContainer.innerHTML = unresolvedHtml;
-      const pairRemainingBtn = unresolvedContainer.querySelector('#batchPairRemainingBtn');
-      if (pairRemainingBtn) {
-        pairRemainingBtn.onclick = () => {
-          const unresFiles = grouped.unresolved.map(u => filesIndexed[u.index]);
-          const score = unresFiles.find(f => f.kind === 'scoreboard') || unresFiles[0];
-          const damage = unresFiles.find(f => f.kind === 'damage' && f !== score) || (unresFiles.length > 1 ? unresFiles[1] : null);
-          this.addItem({
-            battleId: score.battleId || damage?.battleId || null,
-            score,
-            damage,
-            date: score.date || damage?.date || fallback.value,
-            duration: score.duration || damage?.duration || null,
-            result: score.result || damage?.result || null
-          }, images, files, fallback.value, this.container.querySelector('#batchType').value);
-          grouped.unresolved = [];
-          unresolvedContainer.innerHTML = '';
-          this.status(`${this.items.length} match navbatda.`);
-          this.updateControls();
+    const renderUnresolved = () => {
+      if (!unresolvedContainer) return;
+      const remaining = grouped.unresolved;
+      const options = kind => remaining.filter(file => file.kind === kind || file.kind === 'unknown').map(file =>
+        `<option value="${file.index}">${esc(files[file.index]?.name)}</option>`).join('');
+      unresolvedContainer.innerHTML = remaining.length ? `
+        <ul>${remaining.map(file => `<li><strong>${esc(files[file.index]?.name)}</strong> · ${esc(file.reason || 'Jufti topilmadi')}</li>`).join('')}</ul>
+        <label>Scoreboard <select class="form-select" data-pair-score><option value="">Tanlang…</option>${options('scoreboard')}</select></label>
+        <label>Data <select class="form-select" data-pair-damage><option value="">Ixtiyoriy</option>${options('damage')}</select></label>
+        <button type="button" class="btn btn-secondary btn-sm" id="batchPairRemainingBtn">Tanlangan rasmlarni navbatga qo‘yish</button>
+        <p role="status" data-pair-error></p>` : '';
+      const button = unresolvedContainer.querySelector('#batchPairRemainingBtn');
+      if (!button) return;
+      button.onclick = () => {
+        const selected = name => {
+          const value = unresolvedContainer.querySelector(name).value;
+          return value === '' ? null : remaining.find(file => file.index === Number(value));
         };
-      }
-    }
-    if (grouped.matches.length > 5) throw new Error('Bir batchda ko‘pi bilan 5 match.');
-    for (const group of grouped.matches) this.addItem(group, images, files, fallback.value, this.container.querySelector('#batchType').value);
-    const fallbackMsg = fallbackNotice ? ` (AI bilan ulanmadi, zaxira usulida navbatga olindi)` : '';
+        const score = selected('[data-pair-score]');
+        const damage = selected('[data-pair-damage]');
+        const error = unresolvedContainer.querySelector('[data-pair-error]');
+        if (!score || score === damage) { error.textContent = 'Scoreboard va Data uchun mos rasmlarni tanlang.'; return; }
+        if (this.items.length >= 5) { error.textContent = 'Bir batchda ko‘pi bilan 5 match.'; return; }
+        if (score.battleId && damage?.battleId && score.battleId !== damage.battleId) {
+          error.textContent = 'BattleID turli. Shu matchga mos Data rasmini tanlang.';
+          return;
+        }
+        this.addItem({ battleId: score.battleId || damage?.battleId || null, score, damage,
+          date: score.date || damage?.date || fallback.value, duration: score.duration || damage?.duration || null,
+          result: score.result || damage?.result || null }, images, files, fallback.value, matchType);
+        grouped.unresolved = remaining.filter(file => file !== score && file !== damage);
+        renderUnresolved();
+        this.status(`${this.items.length} match navbatda. ${grouped.unresolved.length} rasm juftlashni kutmoqda.`);
+        this.updateControls();
+      };
+    };
+    renderUnresolved();
+    const fallbackMsg = fallbackNotice ? ' (AI bilan ulanmadi, rasmlarni qo‘lda juftlang)' : '';
     this.status(`${this.items.length} match juftlandi.${fallbackMsg}${grouped.unresolved.length ? ` ${grouped.unresolved.length} rasm avtomatik olinmadi.` : ''}`);
     this.setStep(3);
   }
@@ -794,10 +750,13 @@ export class BatchUpload {
       const controls = [...item.worker.container.querySelectorAll('input,select,textarea,button')].map(el => [el, el.disabled]);
       try {
         const payload = item.worker.collectDraft();
-        payload.draft.sourceBattleId = item.group.battleId;
+        if (payload.draft.sourceBattleId && item.group.battleId && payload.draft.sourceBattleId !== item.group.battleId) {
+          throw new Error('AI o‘qigan BattleID juftlangan rasmlarga mos kelmadi.');
+        }
+        payload.draft.sourceBattleId ||= item.group.battleId;
         if (item.group.result && payload.draft.result !== item.group.result && !confirm('Natija skrinshot juftligidan farq qiladi. Qo‘lda tuzatilgan natija yuborilsinmi?')) continue;
         controls.forEach(([el]) => { el.disabled = true; });
-        const result = await item.worker.request('POST', { ...payload, ...(this.app.authManager.isAdmin() ? { action: 'save' } : {}) });
+        const result = await item.worker.saveRequest('POST', { ...payload, ...(this.app.authManager.isAdmin() ? { action: 'save' } : {}) });
         item.state = 'sent';
         sent++;
         this.itemStatus(item, result.match ? 'Saqlandi · statistikaga qo‘shildi' : result.reviewRequired ? 'Captain navbatida · ehtimoliy takror tekshiruvi' : 'Captain tasdig‘iga yuborildi');
@@ -821,7 +780,7 @@ export class BatchUpload {
         }
       }
     }
-    if (sent) await this.app.cloudSync.syncDown();
+    if (sent) void this.app.cloudSync.syncDown();
     if (generation === this.generation) {
       this.status(`${sent} match yuborildi. Yuborilganlar qayta yuborilmaydi.`);
       this.updateControls();

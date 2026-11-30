@@ -11,8 +11,8 @@ import { summarizeQuality } from '../lib/scan-quality.js';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
-function dom(t, html = read('index.html')) {
-  const w = new JSDOM(html, { url: 'https://fixture.invalid', runScripts: 'outside-only', pretendToBeVisual: true }).window;
+function dom(t, html = read('index.html'), url = 'https://fixture.invalid') {
+  const w = new JSDOM(html, { url, runScripts: 'outside-only', pretendToBeVisual: true }).window;
   t.after(() => w.close());
   w.scrollTo = () => {}; w.matchMedia = () => ({ matches: true, addEventListener() {} });
   w.HTMLCanvasElement.prototype.getContext = () => null;
@@ -161,16 +161,21 @@ test('a deferred bootstrap waits through interactive state for application depen
 
 test('auth timeout fails closed, releases retry, and ignores a late valid response', async t => {
   const w = dom(t); load(w, 'auth'); const clock = timers(w);
+  w.sessionStorage.setItem('eclipse_admin_token', 'fixture-admin');
+  w.sessionStorage.setItem('eclipse_admin_session', 'true');
   let finish, requestSignal;
   w.fetch = async (_, options) => { requestSignal = options.signal; return new Promise(resolve => { finish = resolve; }); };
   const auth = new w.AuthManager({}); const pending = auth.ensureViewerAccess();
   assert.equal(clock.fire(15000), 1); assert.equal(await pending, false);
   assert.equal(requestSignal.aborted, true); assert.equal(auth.viewerAccessPromise, null);
+  assert.equal(w.sessionStorage.getItem('eclipse_admin_token'), 'fixture-admin');
+  assert.equal(auth.isAdmin(), false);
   assert.ok(w.document.querySelector('#viewer-access-retry'));
   finish({ ok: true, json: async () => ({ valid: true }) }); await tick();
   assert.equal(w.document.documentElement.dataset.viewerAccess, 'locked');
   w.fetch = async () => ({ ok: true, json: async () => ({ valid: true, viewerRequired: true }) });
   assert.equal(await auth.ensureViewerAccess(), true);
+  assert.equal(auth.isAdmin(), true);
   assert.equal(w.document.documentElement.dataset.viewerAccess, 'granted');
   assert.equal([...clock.pending.values()].filter(task => task.ms === 15000).length, 0);
 });
@@ -183,6 +188,110 @@ test('auth deadline includes response body; late login cannot silently create a 
   clock.fire(15000); assert.equal(await pending, false);
   finish({ role: 'admin', token: 'late-token' }); await tick();
   assert.equal(auth.getToken(), ''); assert.equal(auth.isAdmin(), false);
+});
+
+function linkedDraftFixture(t, firstStatus) {
+  const id = 'sub_1234567890abcdef12345678';
+  const w = dom(t, read('index.html'), `https://fixture.invalid/?submission=${id}`);
+  load(w, 'heroes', 'date-utils', 'data', 'stats', 'players', 'match', 'cloud', 'mlbb', 'briefing', 'auth', 'submissions', 'match-desk', 'command-palette', 'draft-helper', 'app');
+  const app = w.EclipseApp;
+  const teammate = { id: 'p1', name: 'Fixture Teammate', primaryRole: 'Gold Laner' };
+  const updatedAt = '2026-11-19T08:00:00.000Z';
+  const draft = { claimedPlayerId: 'p1', date: '2026-11-19', matchType: 'ranked', result: 'win',
+    durationFormatted: '12:10', playerStats: [{ playerId: 'p1', heroUsed: 'Miya', kills: 9, deaths: 1, assists: 5 }] };
+  const record = { id, updatedAt, status: 'pending', source: 'manual',
+    submitter: { role: 'viewer', claimedPlayerId: 'p1', claimedPlayerName: teammate.name }, draft };
+  const key = `eclipse_full_match_draft_v1_admin_submission_${id}`;
+  w.localStorage.setItem(key, JSON.stringify({ version: 1, editingSubmission: { id, updatedAt },
+    fields: { practiceSubmitter: 'p1', practiceDate: draft.date, practiceMatchType: draft.matchType,
+      practiceDuration: draft.durationFormatted, practiceNotes: 'Unsaved local note' },
+    result: 'win', playerStats: draft.playerStats }));
+  w.sessionStorage.setItem('eclipse_admin_token', 'fixture-admin');
+  w.sessionStorage.setItem('eclipse_admin_session', 'true');
+  w.sessionStorage.setItem('eclipse_viewer_token', 'fixture-viewer');
+
+  const calls = [];
+  const reply = (status, payload) => ({ ok: status === 200, status, json: async () => payload });
+  w.fetch = async (path, options = {}) => {
+    const method = options.method || 'GET';
+    calls.push({ path, method, token: options.headers?.Authorization });
+    if (path === '/api/auth' && method === 'GET' && calls.length === 1) {
+      return reply(firstStatus, { valid: false });
+    }
+    if (path === '/api/auth' && method === 'POST') return reply(200, { role: 'admin', token: 'new-admin' });
+    if (path.startsWith('/api/auth')) return reply(200, { valid: true, viewerRequired: true });
+    if (path === `/api/submissions?id=${id}`) return reply(200, { submission: record, roster: [teammate] });
+    if (path === '/api/submissions') return reply(200, { submissions: [], counts: {} });
+    if (path === '/api/sync') return reply(200, { revision: 1, players: [teammate], matches: [] });
+    if (path === '/api/mlbb-heroes') return reply(200, { data: [] });
+    throw new Error(`Unexpected request: ${method} ${path}`);
+  };
+  return { w, app, id, key, calls };
+}
+
+test('captain retries a 503 in place and reopens the same linked draft with local edits', async t => {
+  const { w, app, id, key, calls } = linkedDraftFixture(t, 503);
+  const saved = w.localStorage.getItem(key);
+  await app.init();
+  assert.equal(w.sessionStorage.getItem('eclipse_admin_token'), 'fixture-admin');
+  assert.equal(w.localStorage.getItem(key), saved);
+  assert.equal(app.authManager.isAdmin(), false);
+  assert.equal(app.authManager.getToken(), '');
+  assert.equal(app.authManager.getAccessToken(), '');
+  assert.ok(w.document.querySelector('.app-container').hasAttribute('inert'));
+  assert.match(w.document.getElementById('viewerGateErrorTitle').textContent, /Kirishni tekshirib/);
+  assert.equal(w.document.querySelector('#linkedSubmissionTitle'), null);
+  assert.deepEqual(calls.map(call => call.path), ['/api/auth']);
+  app.navigate('players');
+  assert.equal(new URL(w.location.href).searchParams.get('submission'), id);
+
+  const retry = w.document.getElementById('viewer-access-retry');
+  await new Promise(resolve => w.requestAnimationFrame(resolve));
+  assert.equal(w.document.activeElement, retry);
+  retry.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  retry.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+  assert.equal(w.document.querySelector('dialog[open]'), null);
+  retry.click();
+  await tick();
+  await tick();
+  assert.ok(app.authManager.isAdmin());
+  assert.equal(w.document.querySelector('.app-container').hasAttribute('inert'), false);
+  assert.equal(new URL(w.location.href).searchParams.get('submission'), id);
+  assert.equal(app.submissionManager.editingSubmission.id, id);
+  assert.equal(w.document.querySelector('#practiceSubmitter').value, 'p1');
+  assert.equal(w.document.querySelector('#practiceNotes').value, 'Unsaved local note');
+  assert.equal(w.document.querySelector('[data-field="kills"]').value, '9');
+  assert.equal(calls.filter(call => call.path === `/api/submissions?id=${id}`).length, 1);
+  assert.ok(calls.every(call => call.method === 'GET'));
+
+  app.navigate('submissions');
+  await tick();
+  const submitter = w.document.getElementById('practiceSubmitter');
+  assert.equal(submitter.value, 'admin');
+  assert.equal(submitter.selectedOptions[0].textContent, 'Kapitan');
+  w.document.getElementById('authLogoutBtn').click();
+  assert.equal(app.authManager.isAdmin(), false);
+  assert.equal(w.sessionStorage.getItem('eclipse_admin_token'), null);
+  assert.equal(app.authManager.getAccessToken(), 'fixture-viewer');
+});
+
+test('a definitive captain 401 opens login and returns to the same linked draft', async t => {
+  const { w, app, id, calls } = linkedDraftFixture(t, 401);
+  const opening = app.init();
+  await tick();
+  assert.equal(w.sessionStorage.getItem('eclipse_admin_token'), null);
+  assert.equal(w.sessionStorage.getItem('eclipse_viewer_token'), 'fixture-viewer');
+  assert.ok(w.document.querySelector('.app-container').hasAttribute('inert'));
+  assert.deepEqual(calls.map(call => call.path), ['/api/auth']);
+  w.document.getElementById('viewer-access-input').value = 'fixture-password';
+  w.document.getElementById('viewer-access-form').requestSubmit();
+  await opening;
+  await tick();
+  assert.equal(app.submissionManager.editingSubmission.id, id);
+  assert.equal(w.document.getElementById('practiceNotes').value, 'Unsaved local note');
+  assert.equal(w.document.getElementById('practiceSubmitter').value, 'p1');
+  assert.ok(calls.some(call => call.path === `/api/submissions?id=${id}` && call.token === 'Bearer new-admin'));
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => call.path), ['/api/auth']);
 });
 
 test('median accepts measured zero and numeric strings but excludes missing and nonnumeric values without mutation', t => {

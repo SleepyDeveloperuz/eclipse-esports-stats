@@ -497,6 +497,17 @@ export default async function handler(req, res) {
         lastMutationId: crypto.randomUUID(),
         updatedAt: new Date().toISOString()
       });
+      const previousById = new Map(currentData.matches.map(match => [match.id, match.sourceBattleId]));
+      const seenBattles = new Map();
+      for (const match of nextData.matches) {
+        if (!match.sourceBattleId) continue;
+        const seen = seenBattles.get(match.sourceBattleId) || [];
+        seen.push(match.id);
+        seenBattles.set(match.sourceBattleId, seen);
+      }
+      if ([...seenBattles].some(([battle, ids]) => ids.length > 1 && ids.some(id => previousById.get(id) !== battle))) {
+        return { status: 409, body: { code: 'BATTLE_ALREADY_SAVED', error: 'Bu BattleID boshqa matchda saqlangan.' } };
+      }
       const content = encodeTeamData(nextData);
 
       await writeTeamFiles({ 'eclipse_data.json': { content } });

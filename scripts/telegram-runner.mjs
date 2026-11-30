@@ -24,8 +24,8 @@ if (!isTelegramConfigured()) {
 
 // Server modules capture some configuration at import time. Load them only
 // after the local environment, using the same protected dispatcher as webhook.
-const { readBundle, approveSubmission, rejectSubmission, correctSubmissionHero,
-  createSubmissionFromTelegramPhoto, queueMutation } = await import('../api/submissions.js');
+const { telegramSubmissionHandlers } = await import('../api/submissions.js');
+const submissionHandlers = telegramSubmissionHandlers();
 
 const token = getBotToken();
 const TELEGRAM_API_BASE = 'https://api.telegram.org';
@@ -75,32 +75,7 @@ async function startPolling() {
         for (const update of data.result) {
           offset = update.update_id + 1;
           try {
-            await handleTelegramWebhook(update, {
-              approveSubmission: (id) => queueMutation(() => approveSubmission(id)),
-              rejectSubmission: (id, reason) => queueMutation(() => rejectSubmission(id, reason)),
-              correctSubmissionHero,
-              getSubmission: async id => {
-                const bundle = await readBundle({ withCatalog: true });
-                return bundle.submissions.find(submission => submission.id === id) || null;
-              },
-              getMatches: async () => {
-                try {
-                  const bundle = await readBundle();
-                  return bundle.officialData?.matches || [];
-                } catch {
-                  return [];
-                }
-              },
-              getPlayers: async () => {
-                try {
-                  const bundle = await readBundle();
-                  return bundle.officialData?.players || [];
-                } catch {
-                  return [];
-                }
-              },
-              createSubmissionFromPhoto: createSubmissionFromTelegramPhoto
-            });
+            await handleTelegramWebhook(update, submissionHandlers);
           } catch (handlerErr) {
             console.error('Update ishlashda xatolik:', handlerErr.message);
           }

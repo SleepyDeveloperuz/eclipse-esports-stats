@@ -1,6 +1,6 @@
 {
   "name": "eclipse-esports-command-room",
-  "version": "2.44.0",
+  "version": "2.45.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,6 +9,7 @@
   "scripts": {
     "check": "node scripts/check.mjs",
     "test": "node --test tests/*.test.js",
+    "test:browser": "node scripts/browser-smoke.mjs",
     "ci": "node scripts/ci.mjs",
     "build": "node scripts/build.mjs",
     "bot": "node scripts/telegram-runner.mjs"

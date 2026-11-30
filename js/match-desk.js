@@ -14,6 +14,13 @@
       const existing = this.editingMatch;
       await super.render(containerId, matchId, submissionId);
       if (!existing || this.container?.id !== containerId || !this.container.querySelector('#practiceSubmissionForm')) return;
+      try {
+        const local = this.readLocalDraft();
+        if (local?.editingMatch?.id === existing.id && local.editingMatch.updatedAt === existing.updatedAt) {
+          this.restoreDraft(local);
+          return;
+        }
+      } catch { /* Use the official match when local storage is unavailable. */ }
       this.restoreDraft({ editingMatch: { id: existing.id, updatedAt: existing.updatedAt }, playerStats: existing.playerStats,
         guestStats: (existing.guestStats || []).map(row => ({ ...row, name: row.guestName || row.name })), substitutes: existing.substitutes, team: existing,
         result: existing.result, fields: { practiceSubmitter: 'admin', practiceDate: existing.date, practiceMatchType: existing.matchType,
@@ -651,7 +658,7 @@
           button.hidden = true;
           button.remove();
         } else {
-          button.textContent = this.editingMatch ? 'Tahrirni saqlash' : this.editingSubmission ? 'Tuzatib tasdiqlash' : this.auth.isAdmin() ? 'Matchni saqlash' : 'Captain navbatiga yuborish';
+          button.textContent = this.editingMatch ? 'Tahrirni saqlash' : this.editingSubmission ? (this.editingSubmission.saveForMerge ? 'Qoralamani saqlash' : 'Tuzatib tasdiqlash') : this.auth.isAdmin() ? 'Matchni saqlash' : 'Captain navbatiga yuborish';
         }
       }
     }
@@ -662,10 +669,12 @@
       const submitter = form.querySelector('#practiceSubmitter');
       const claimedPlayerId = submitter.value;
       const captainEntry = this.isCaptainEntry();
-      submitter.disabled = captainEntry;
+      const telegram = this.editingSubmission?.telegram;
+      submitter.disabled = captainEntry || Boolean(telegram);
       submitter.innerHTML = captainEntry ? '<option value="admin">Kapitan</option>'
+        : telegram ? `<option value="telegram">${this.escape(telegram.displayName)} · Telegram</option>`
         : (this.auth.isAdmin() ? '<option value="admin">Kapitan</option>' : '<option value="">Rosterdan tanlang…</option>') + options;
-      submitter.value = captainEntry ? 'admin' : claimedPlayerId;
+      submitter.value = captainEntry ? 'admin' : telegram ? 'telegram' : claimedPlayerId;
       const substitutes = form.querySelector('#practiceSubstitutes');
       const selected = new Set([...substitutes.selectedOptions].map(option => option.value));
       substitutes.innerHTML = options;
@@ -891,6 +900,42 @@
         panel.hidden = false;
       }
     }
+    conflictList(conflicts) {
+      if (!conflicts?.length) return '';
+      return `<ul>${conflicts.map(change => `<li>${this.escape([change.player, change.field].filter(Boolean).join(' · '))}
+        · saqlangan ${this.escape(change.saved)} → yangi ${this.escape(change.scanned)}</li>`).join('')}</ul>`;
+    }
+
+    battleControls(item) {
+      if (!this.auth.isAdmin() || item.status !== 'pending') return '';
+      const duplicates = item.quality?.possibleMatchIds || [];
+      const reviews = item.quality?.battleReviews || [];
+      const scanConflicts = item.quality?.scanConflicts || [];
+      if (!duplicates.length && !scanConflicts.length) return '';
+      return `<div class="match-review-quality">
+        ${scanConflicts.length ? `<strong>Skanlar orasidagi farqlar</strong>${this.conflictList(scanConflicts)}<p>Qoralamada saqlanadigan qiymatlarni tekshiring.</p>` : ''}
+        ${duplicates.length ? `<strong>${reviews.length ? 'Bu BattleID statistikada bor' : 'Ehtimol, oldin yuborilgan match'}</strong>` : ''}
+        ${duplicates.map(id => {
+          const review = reviews.find(candidate => candidate.id === id);
+          return `<div><button type="button" class="btn btn-sm btn-secondary" data-duplicate-open="${this.escape(id)}">${this.escape(id)} · Ko‘rish</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-link-existing="${this.escape(id)}" data-submission-id="${this.escape(item.id)}">Raqamlarni saqlab bog‘lash</button>
+            ${review?.rosterConflict ? '<p>Tarkiblar zid. Avval qoralamadagi roster va guestlarni tekshiring.</p>' : review ? `<details><summary>Qo‘shimcha ma’lumotni qo‘shish</summary>
+              ${this.conflictList(review.conflicts)}
+              ${review.conflicts.length ? '<label><input type="checkbox" data-use-scanned> Farqli maydonlarda yangi qiymatlarni ishlatish</label>' : ''}
+              <button type="button" class="btn btn-sm btn-secondary" data-link-existing="${this.escape(id)}" data-submission-id="${this.escape(item.id)}" data-merge>Birlashtirishni tasdiqlash</button>
+              </details>` : ''}</div>`;
+        }).join('')}
+        ${duplicates.length && !reviews.length ? `<button type="button" class="btn btn-sm btn-secondary" data-distinct-match="${this.escape(item.id)}">Bu boshqa o‘yin · alohida tasdiqlash</button>` : ''}
+      </div>`;
+    }
+
+    renderLinkedSubmission(item) {
+      super.renderLinkedSubmission(item);
+      if (item?.status !== 'pending' || !this.auth.isAdmin()) return;
+      this.container.querySelector('#practiceSubmissionForm')?.insertAdjacentHTML('beforebegin', this.battleControls(item));
+      this.bindBattleControls([item]);
+    }
+
     cardMarkup(item) {
       const draft = item.review?.correctedDraft || item.draft;
       const allRows = [...(draft?.playerStats || []), ...(draft?.guestStats || [])];
@@ -907,33 +952,45 @@
           if (!stat.roleSource || ['legacy', 'roster'].includes(stat.roleSource)) issues.push(`${name}: oldingi rol tekshirilmagan`);
         }
       }
-      const duplicates = item.quality?.possibleMatchIds || [];
       const warning = `<div class="match-review-quality"><strong>${unknown} ta maydon noma’lum${issues.length ? ` · AI tekshiruvi: ${issues.length}` : ''}</strong><p>Captain tasdig‘i — yuborilgan raqamlar ko‘rib chiqilganini bildiradi; skrinshot bilan mustaqil tekshiruv emas.</p>${issues.length ? `<p>${issues.map(issue => this.escape(issue)).join(' · ')}</p>` : ''}</div>`;
-      const duplicateControls = this.auth.isAdmin() && item.status === 'pending' && duplicates.length
-        ? `<div class="match-review-quality"><strong>Ehtimol, oldin yuborilgan match</strong><p>Bog‘lash yangi statistik yozuv yaratmaydi va raqamlarni o‘zgartirmaydi.</p>${duplicates.map(id => `<button type="button" class="btn btn-sm btn-secondary" data-duplicate-open="${this.escape(id)}">${this.escape(id)} · Ko‘rish</button><button type="button" class="btn btn-sm btn-secondary" data-link-existing="${this.escape(id)}" data-submission-id="${this.escape(item.id)}">Shu matchga bog‘lash</button>`).join('')}<button type="button" class="btn btn-sm btn-secondary" data-distinct-match="${this.escape(item.id)}">Bu boshqa o‘yin · alohida tasdiqlash</button></div>` : '';
       const details = `<details class="match-extra"><summary>Barcha yuborilgan raqamlar · ${allRows.length} qatnashchi</summary>
         <p>Sessiya: ${this.escape(draft?.sessionLabel || '—')} · ${Object.entries(teamFields).map(([key, label]) => `${label}: ${this.escape(draft?.[key] ?? '—')}`).join(' · ')}</p>
         <p>Zaxira: ${(draft?.substitutes || []).map(id => this.escape(this.db.getPlayers().find(p => p.id === id)?.name || id)).join(', ') || '—'}</p>
         ${allRows.map(row => `<p><strong>${this.escape(row.playerName || row.name || 'Guest')}</strong> · ${this.escape(row.heroUsed)} · ${this.escape(row.rolePlayed || 'Rol noma’lum')}${row.roleSource === 'inferred' ? ' (taxmin)' : ''} · ${row.kills ?? '—'}/${row.deaths ?? '—'}/${row.assists ?? '—'}<br>${Object.entries(fields).map(([field, label]) => `${label}: ${this.escape(row[field] === true ? 'Ha' : row[field] === false ? 'Yo‘q' : row[field] ?? '—')}`).join(' · ')}</p>`).join('')}</details>`;
-      return super.cardMarkup({ ...item, draft }).replace('<button type="button" class="btn btn-sm btn-primary" data-action="approve">', '<button type="button" class="btn btn-sm btn-secondary" data-correct="' + this.escape(item.id) + '">Ko‘rib chiqish / tuzatish</button><button type="button" class="btn btn-sm btn-primary" data-action="approve">').replace('<div class="submission-mini-roster">', `${warning}${duplicateControls}${details}<div class="submission-mini-roster">`);
+      return super.cardMarkup({ ...item, draft }).replace('<button type="button" class="btn btn-sm btn-primary" data-action="approve">', '<button type="button" class="btn btn-sm btn-secondary" data-correct="' + this.escape(item.id) + '">Ko‘rib chiqish / tuzatish</button><button type="button" class="btn btn-sm btn-primary" data-action="approve">').replace('<div class="submission-mini-roster">', `${warning}${this.battleControls(item)}${details}<div class="submission-mini-roster">`);
     }
     bindAdminActions() {
       super.bindAdminActions();
       if (!this.auth.isAdmin()) return;
-      this.container.querySelectorAll('[data-duplicate-open]').forEach(button => { button.onclick = () => window.EclipseApp?.matchManager?.showMatchDetailModal(button.dataset.duplicateOpen, this.db.getAllPlayers?.() || this.db.getPlayers()); });
+      this.bindBattleControls(this.data.submissions);
+      this.container.querySelectorAll('[data-correct]').forEach(button => { button.onclick = () => {
+        const item = this.data.submissions.find(record => record.id === button.dataset.correct);
+        if (item) this.openSubmissionEditor(item);
+      }; });
+    }
+
+    bindBattleControls(records) {
+      this.container.querySelectorAll('[data-duplicate-open]').forEach(button => { button.onclick = () => window.EclipseApp?.matchManager?.renderMatchDetailModal(button.dataset.duplicateOpen, this.db.getAllPlayers?.() || this.db.getPlayers()); });
       this.container.querySelectorAll('[data-link-existing]').forEach(button => { button.onclick = async () => {
-        const record = this.data.submissions.find(item => item.id === button.dataset.submissionId);
-        if (!record || !window.confirm('Mavjud matchga bog‘lansinmi? Yangi match qo‘shilmaydi, uning raqamlari o‘zgarmaydi.')) return;
+        const record = records.find(item => item.id === button.dataset.submissionId);
+        const matchId = button.dataset.linkExisting;
+        const merge = button.hasAttribute('data-merge');
+        const review = record?.quality?.battleReviews?.find(item => item.id === matchId);
+        if (!record || !window.confirm(merge ? 'Ko‘rsatilgan ma’lumotlarni mavjud matchga qo‘shasizmi?' : 'Qoralama mavjud matchga bog‘lansinmi?')) return;
         button.disabled = true;
-        try { await this.request('PATCH', { action: 'link_existing', id: record.id, matchId: button.dataset.linkExisting, expectedUpdatedAt: record.updatedAt }); await this.render(this.container.id); }
+        try {
+          const payload = await this.request('PATCH', { action: 'link_existing', id: record.id, matchId, expectedUpdatedAt: record.updatedAt,
+            ...(merge ? { merge, confirmDifferences: true, expectedMatchUpdatedAt: review?.updatedAt,
+              useScannedValues: button.closest('details')?.querySelector('[data-use-scanned]')?.checked === true } : {}) });
+          this.upsertApprovedMatch(payload.match);
+          if (this.editingSubmission?.id === record.id) this.clearSavedDraft();
+          this.refreshSavedMatches();
+          await this.render(this.container.id, null, this.linkedSubmissionId);
+        }
         catch (error) { window.showToast?.(error.message, 'error'); button.disabled = false; }
       }; });
       this.container.querySelectorAll('[data-distinct-match]').forEach(button => { button.onclick = () => {
         if (window.confirm('O‘xshash raqamlarga qaramay bu alohida o‘yin ekanini tasdiqlaysizmi?')) this.reviewSubmission(button, button.dataset.distinctMatch, 'approve', '', { allowProbableDuplicate: true });
-      }; });
-      this.container.querySelectorAll('[data-correct]').forEach(button => { button.onclick = () => {
-        const item = this.data.submissions.find(record => record.id === button.dataset.correct);
-        if (item) this.openSubmissionEditor(item);
       }; });
     }
 
@@ -942,12 +999,14 @@
       if (this.formDirty && !window.confirm('Hozirgi formaning o‘rniga yuborilgan matchni ochasizmi?')) return;
       if (this.formDirty) this.saveDraft();
       const draft = item.review?.correctedDraft || item.draft;
-      const editingSubmission = { id: item.id, updatedAt: item.updatedAt };
+      const editingSubmission = { id: item.id, updatedAt: item.updatedAt,
+        ...(item.quality?.battleReviews?.length ? { saveForMerge: true } : {}),
+        ...(item.submitter?.role === 'telegram' && item.submitter.telegram ? { telegram: item.submitter.telegram } : {}) };
       this.editingSubmission = editingSubmission;
       let saved;
       try { saved = this.readLocalDraft(); } catch (_) {}
       const unresolved = item.quality?.identityReviewRows || [];
-      this.restoreDraft(saved?.version === 1 && saved.editingSubmission?.updatedAt === item.updatedAt ? saved : {
+      this.restoreDraft(saved?.version === 1 && saved.editingSubmission?.updatedAt === item.updatedAt ? { ...saved, editingSubmission } : {
         playerStats: [...draft.playerStats, ...unresolved], guestStats: draft.guestStats, substitutes: draft.substitutes, team: draft,
         result: draft.result, source: item.source,
         fields: { practiceSubmitter: draft.claimedPlayerId, practiceDate: draft.date, practiceMatchType: draft.matchType, practiceDuration: draft.durationFormatted, practiceNotes: draft.notes },

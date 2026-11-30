@@ -109,6 +109,28 @@ test('clearing a history edit creates a new draft and submits a new match', asyn
   } finally { w.close(); }
 });
 
+test('retry keeps the current official match ID and its local notes', async () => {
+  const { w, db, auth, heroDb } = setup();
+  try {
+    const existing = matchFixture();
+    db.saveMatches([existing]);
+    const desk = new w.SubmissionManager(auth, db, heroDb, {});
+    desk.request = async () => ({ submissions: [] });
+    await desk.render('submissionContainer', existing.id);
+    desk.container.querySelector('#practiceNotes').value = 'Unsaved local note';
+    desk.saveDraft();
+    desk.request = async () => { throw new Error('Temporary outage'); };
+    await desk.render('submissionContainer', existing.id);
+    assert.ok(desk.container.querySelector('[data-action="retry"]'));
+    desk.request = async () => ({ submissions: [] });
+    desk.container.querySelector('[data-action="retry"]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(desk.editingMatch.id, existing.id);
+    assert.equal(desk.container.querySelector('#practiceNotes').value, 'Unsaved local note');
+    assert.equal(desk.container.querySelector('#practiceSubmitBtn').textContent, 'Tahrirni saqlash');
+  } finally { w.close(); }
+});
+
 test('archived submitter and substitutes survive correction and saved-draft restore', async () => {
   const { w, db, auth, heroDb } = setup();
   try {

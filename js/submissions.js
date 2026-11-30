@@ -86,9 +86,10 @@ window.SubmissionManager = class SubmissionManager {
       method,
       headers,
       body: body ? JSON.stringify(body) : undefined,
-      cache: 'no-store'
+      cache: 'no-store',
+      signal: AbortSignal.timeout(30000)
     });
-    const payload = await response.json().catch(() => ({}));
+    const payload = response.ok ? await response.json() : await response.json().catch(() => ({}));
     if (!response.ok) {
       const error = new Error(payload.error || 'Submission bilan bog‘lanishda xatolik');
       error.status = response.status;
@@ -126,7 +127,7 @@ window.SubmissionManager = class SubmissionManager {
     } catch (error) {
       if (generation !== this.renderGeneration || (submissionId !== null && this.container.closest('.page-section[hidden]'))) return;
       if (submissionId !== null && error.status === 404) this.renderLinkedSubmission(null);
-      else this.renderError(error.message);
+      else this.renderError(error.message, _matchId, submissionId);
     }
   }
 
@@ -140,7 +141,7 @@ window.SubmissionManager = class SubmissionManager {
     return `<div class="submission-loading" role="status" aria-live="polite"><span></span><div><strong>Practice Desk ochilmoqda</strong><small>Submission navbati tekshirilmoqda…</small></div></div>`;
   }
 
-  renderError(message) {
+  renderError(message, matchId = null, submissionId = this.linkedSubmissionId) {
     if (!this.container) return;
     this.container.innerHTML = `
       <div class="submission-error" role="alert">
@@ -148,7 +149,7 @@ window.SubmissionManager = class SubmissionManager {
         <div><p class="section-eyebrow">SIGNAL UZILDI</p><h3>Practice Desk ochilmadi</h3><p>${this.escape(message)}</p></div>
         <button type="button" class="btn btn-secondary" data-action="retry"><i class="fa-solid fa-rotate"></i> Qayta urinish</button>
       </div>`;
-    this.container.querySelector('[data-action="retry"]')?.addEventListener('click', () => this.render(this.container.id, null, this.linkedSubmissionId));
+    this.container.querySelector('[data-action="retry"]')?.addEventListener('click', () => this.render(this.container.id, matchId, submissionId));
   }
 
   renderLinkedSubmission(item) {
@@ -367,7 +368,7 @@ window.SubmissionManager = class SubmissionManager {
       <article class="submission-card is-${this.escape(item.status)}" data-submission-card="${this.escape(item.id)}">
         <header>
           <div class="submission-result is-${resultState}" aria-label="${draft.result === 'win' ? 'Win' : draft.result === 'loss' ? 'Loss' : 'Natija ko‘rsatilmagan'}">${resultLabel}</div>
-          <div><small>${this.formatDate(draft.date)} · ${this.escape(String(draft.matchType || '').toUpperCase())}</small><h4>${item.submitter?.role === 'admin' ? 'Captain kiritdi' : `${this.escape(item.submitter?.claimedPlayerName || 'Roster player')} yubordi`}</h4></div>
+          <div><small>${this.formatDate(draft.date)} · ${this.escape(String(draft.matchType || '').toUpperCase())}</small><h4>${item.submitter?.role === 'admin' ? 'Kapitan kiritdi' : `${this.escape(item.submitter?.telegram?.displayName || item.submitter?.claimedPlayerName || 'Roster a’zosi')} yubordi`}</h4></div>
           <span class="submission-status is-${this.escape(item.status)}"><i class="fa-solid ${statusIcon}"></i> ${statusLabel}</span>
         </header>
         <div class="submission-card__meta"><span class="submission-scope-badge"><i class="fa-solid fa-bolt"></i> ${players.length === 5 ? 'Team 5' : 'Practice'} <em>${practiceDetail}</em></span><span><i class="fa-regular fa-clock"></i> ${this.escape(draft.durationFormatted || '—')}</span><span><i class="fa-solid fa-wand-magic-sparkles"></i> ${item.source === 'ocr' ? 'AI OCR' : 'Manual'}</span></div>
@@ -930,7 +931,7 @@ window.SubmissionManager = class SubmissionManager {
     if (playerStats.some(stat => !stat.playerId || !stat.heroUsed || stat.kills === '' || stat.deaths === '' || stat.assists === '')) {
       throw new Error('Har bir o‘yinchi uchun roster, qahramon va K/D/A ni to‘ldiring.');
     }
-    if (!(this.auth.isAdmin() && claimedPlayerId === 'admin') && !playerStats.some(stat => stat.playerId === claimedPlayerId)) {
+    if (!(this.auth.isAdmin() && (claimedPlayerId === 'admin' || claimedPlayerId === 'telegram' && this.editingSubmission?.telegram)) && !playerStats.some(stat => stat.playerId === claimedPlayerId)) {
       throw new Error('Yuboruvchi qatnashchilar ichida bo‘lishi kerak.');
     }
     if (new Set(playerStats.map(stat => stat.playerId)).size !== playerStats.length) {
@@ -956,6 +957,39 @@ window.SubmissionManager = class SubmissionManager {
     };
   }
 
+  async saveRequest(method, body) {
+    const signature = JSON.stringify([method, body]);
+    const key = this.draftKey && !this.container?.classList.contains('batch-worker')
+      ? `eclipse_pending_save_${this.draftKey()}` : null;
+    let pending = this.pendingSave;
+    try { if (key) pending ||= JSON.parse(sessionStorage.getItem(key) || 'null'); } catch { /* Keep the in-memory receipt. */ }
+    if (pending?.signature !== signature) {
+      pending = { signature, id: window.crypto?.randomUUID?.() || `submit_${Date.now()}_${Math.random().toString(36).slice(2)}` };
+    }
+    this.pendingSave = pending;
+    try { if (key) sessionStorage.setItem(key, JSON.stringify(pending)); } catch { /* Keep the in-memory receipt. */ }
+    let result;
+    try {
+      result = await this.request(method, { ...body, idempotencyKey: pending.id });
+      if (!result?.match && !result?.submission) throw new SyntaxError('Save response contained no record');
+    }
+    catch (error) {
+      if (['TimeoutError', 'TypeError', 'SyntaxError'].includes(error.name)) {
+        throw new Error('Saqlash tasdig‘i kelmadi. Qoralama saqlandi. Shu yozuvni qayta yuborib holatini tekshiring.', { cause: error });
+      }
+      throw error;
+    }
+    if (this.pendingSave === pending) {
+      this.pendingSave = null;
+      try { if (key) sessionStorage.removeItem(key); } catch { /* The server can still replay the receipt. */ }
+    }
+    return result;
+  }
+
+  refreshSavedMatches() {
+    if (!this.cloudSync?.getStatus?.().pending) void this.cloudSync?.syncDown?.();
+  }
+
   async submitForm(event) {
     event.preventDefault();
     const button = this.container?.querySelector('#practiceSubmitBtn');
@@ -969,24 +1003,22 @@ window.SubmissionManager = class SubmissionManager {
           ? '<i class="fa-solid fa-spinner fa-spin"></i> Jamoa lideri (IGL) nomidan saqlanmoqda…'
           : '<i class="fa-solid fa-spinner fa-spin"></i> Yuborilmoqda…';
       }
-      const payload = await this.request(this.editingMatch || this.editingSubmission ? 'PATCH' : 'POST', {
-        idempotencyKey: window.crypto?.randomUUID?.() || `submit_${Date.now()}`,
+      const payload = await this.saveRequest(this.editingMatch || this.editingSubmission ? 'PATCH' : 'POST', {
         ...submission,
         ...(this.editingMatch ? { action: 'edit_match', id: this.editingMatch.id, expectedUpdatedAt: this.editingMatch.updatedAt,
           resolveReview: this.container.querySelector('#resolveMatchReview')?.checked === true }
-          : this.editingSubmission ? { action: 'correct_approve', id: this.editingSubmission.id, expectedUpdatedAt: this.editingSubmission.updatedAt }
+          : this.editingSubmission ? { action: this.editingSubmission.saveForMerge ? 'correct_draft' : 'correct_approve', id: this.editingSubmission.id, expectedUpdatedAt: this.editingSubmission.updatedAt }
           : this.auth.isAdmin() ? { action: 'save' } : {})
       });
-      if (payload.match) {
-        this.upsertApprovedMatch(payload.match);
-        if (!this.cloudSync?.getStatus?.().pending) await this.cloudSync?.syncDown?.();
-      }
+      if (payload.match) this.upsertApprovedMatch(payload.match);
       this.clearSavedDraft?.();
       this.editingSubmission = null;
       this.editingMatch = null;
       const held = payload.match && (payload.match.needsReview === true || payload.match.validForAnalytics === false
         || payload.match.verificationStatus === 'needs_review' || payload.match.dataIssues?.length || payload.match.status === 'draft');
-      window.showToast?.(payload.match ? held ? 'Match saqlandi. Hali statistikaga kiritilmadi.' : 'Match saqlandi va statistikaga qo‘shildi.' : 'Match Captain navbatiga yuborildi.', 'success');
+      window.showToast?.(payload.match ? held ? 'Match saqlandi. Hali statistikaga kiritilmadi.' : 'Match saqlandi va statistikaga qo‘shildi.' : payload.submission?.quality?.possibleMatchIds?.length ? 'Qoralama saqlandi. Mavjud match bilan solishtiring.' : 'Qoralama kapitan navbatiga saqlandi.', 'success');
+      if (payload.match) this.refreshSavedMatches();
+      if (button?.isConnected) button.disabled = false;
       this.filter = 'pending';
       await this.render(this.container.id, null, this.linkedSubmissionId);
     } catch (error) {
@@ -1097,8 +1129,7 @@ window.SubmissionManager = class SubmissionManager {
       const payload = await this.request('PATCH', { id, action, reason, ...extra });
       if (action === 'approve' || action === 'link_existing') {
         this.upsertApprovedMatch(payload.match);
-        const hasPendingLocalWrite = this.cloudSync?.getStatus?.().pending === true;
-        if (!hasPendingLocalWrite) await this.cloudSync?.syncDown?.();
+        this.refreshSavedMatches();
       }
       window.showToast?.(action === 'link_existing' ? 'Mavjud matchga bog‘landi. Raqamlar almashtirilmadi.' : action === 'approve' ? 'Match tasdiqlandi va statistikaga qo‘shildi.' : 'Submission rad etildi.', action === 'reject' ? 'info' : 'success');
       await this.render(this.container.id);
@@ -1123,8 +1154,13 @@ window.SubmissionManager = class SubmissionManager {
     } else {
       matches.push(match);
     }
-    this.db.saveMatches(matches);
-    return true;
+    try {
+      this.db.saveMatches(matches);
+      return true;
+    } catch {
+      window.showToast?.('Jonli yozuv saqlandi. Brauzerdagi nusxani yangilab bo‘lmadi.', 'warning');
+      return false;
+    }
   }
 
   async deleteSubmission(button, id) {

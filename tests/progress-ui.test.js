@@ -100,6 +100,32 @@ domTest('Batch uses the full existing form, keeps drafts out of localStorage, an
     assert.equal(writes, 1); assert.equal(item.state, 'sent');
   } finally { w.close(); }
 });
+domTest('Batch only removes the two manually paired screenshots from the unresolved queue', async () => {
+  const { w, app } = setup();
+  try {
+    const batch = new w.BatchUpload(app); batch.render();
+    const files = ['score a.jpg', 'data a.jpg', 'score b.jpg', 'data b.jpg'].map(name => ({ name }));
+    Object.defineProperty(batch.container.querySelector('#batchFiles'), 'files', { value: files });
+    batch.imageData = async () => 'data:image/jpeg;base64,fixture';
+    w.fetch = async () => ({ ok: true, json: async () => ({
+      data: { files: files.map(({ name }, index) => ({ index, kind: name.startsWith('score') ? 'scoreboard' : 'damage' })) }
+    }) });
+    await batch.index(batch.generation);
+    const pair = (score, damage) => {
+      batch.container.querySelector('[data-pair-score]').value = String(score);
+      batch.container.querySelector('[data-pair-damage]').value = String(damage);
+      batch.container.querySelector('#batchPairRemainingBtn').click();
+    };
+    pair(0, 1);
+    assert.equal(batch.items.length, 1);
+    assert.deepEqual([...batch.container.querySelectorAll('#batchUnresolved li')].map(item => item.querySelector('strong').textContent),
+      ['score b.jpg', 'data b.jpg']);
+    pair(2, 3);
+    assert.deepEqual(Array.from(batch.items, item => [item.group.score.index, item.group.damage.index]), [[0, 1], [2, 3]]);
+    assert.equal(batch.container.querySelector('#batchUnresolved li'), null);
+  } finally { w.close(); }
+});
+
 domTest('Batch scan autofills heroes/medals through current scanner and retains readable metrics', async () => {
   const { w, app } = setup();
   try {

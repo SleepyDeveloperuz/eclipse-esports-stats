@@ -4,6 +4,17 @@ Barcha yangilanishlar, yangi funksiyalar, arxitektura o'zgarishlari va tuzatishl
 
 ---
 
+## [v2.45.0] — 2026-11-30
+
+- Bir xil BattleID bitta rasmiy matchga bog‘lanadi. Qo‘shimcha skandagi farqlarni kapitan solishtirib tasdiqlashi mumkin.
+- Match saqlanganda tasdiq darhol chiqadi. Javob uzilsa, qayta yuborish saqlangan yozuvni qaytaradi.
+- Kapitan sessiyasi vaqtinchalik aloqa xatosida saqlanadi. Qayta urinish Telegram havolasidagi o‘sha qoralamani ochadi.
+- Scoreboard’dan o‘qilgan gold tasdiqlashda saqlanadi. Batch juftlashda qolgan rasmlar navbatda turadi.
+- Mavjud matchni tahrirlashda qayta urinish match ID’si va mahalliy izohlarni tiklaydi.
+- Telegram yuboruvchini qayd etadi, /qoralama orqali holatni ko‘rsatadi va vaqtinchalik uzilish haqida xabar beradi.
+
+---
+
 ## [v2.44.0] — 2026-11-19
 
 - Desktop formasida qatnashchi maydonlari panel kengligiga moslashadi. K/D/A, baho va medal to‘liq ko‘rinadi.

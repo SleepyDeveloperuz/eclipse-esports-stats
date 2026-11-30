@@ -80,6 +80,27 @@ test('authorized group commands read the team snapshot through the real HTTP rou
   assert.deepEqual(Object.keys(await repository.files()), ['eclipse_data.json']);
 });
 
+test('Telegram distinguishes failed team reads from an empty result', async t => {
+  const { handleTelegramWebhook } = await import('../lib/telegram-bot.js');
+  const outgoing = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (new URL(url).pathname === '/api/sync') return Response.json({}, { status: 503 });
+    assert.equal(new URL(url).hostname, 'api.telegram.org');
+    outgoing.push(JSON.parse(options.body).text);
+    return Response.json({ ok: true });
+  });
+  const failed = async () => { throw new Error('Team storage offline'); };
+  const send = (text, read) => handleTelegramWebhook({ message: {
+    chat: { id: 200, type: 'private' }, from: { id: 200 }, text
+  } }, { getMatches: read, getPlayers: read });
+  for (const command of ['/stats', '/scrims', '/roster']) {
+    await send(command, failed);
+    assert.match(outgoing.at(-1), /Ma’lumotni vaqtincha olib bo‘lmadi/);
+    await send(command, async () => []);
+    assert.doesNotMatch(outgoing.at(-1), /Ma’lumotni vaqtincha olib bo‘lmadi/);
+  }
+});
+
 test('bot service credentials only read roster/matches and never permit writes or full exports', async t => {
   const outgoing = [];
   t.mock.method(globalThis, 'fetch', async url => { outgoing.push(url); throw new Error('No external calls expected'); });
@@ -159,7 +180,7 @@ test('Telegram HTTP upload stores pending Shadow drafts, deduplicates updates an
   }) });
   const photos = { a: { match: 0, kind: 'scoreboard' }, b: { match: 1, kind: 'scoreboard' },
     dataA: { match: 0, kind: 'damage' }, dataB: { match: 1, kind: 'damage' }, quota: { quota: true },
-    c: { match: 2, kind: 'scoreboard' }, dataC: { match: 2, kind: 'damage' } };
+    gold: { match: 0, kind: 'scoreboard', goldOnly: true }, c: { match: 2, kind: 'scoreboard' }, dataC: { match: 2, kind: 'damage' } };
   const redis = new Map(), outgoing = [];
   let scans = 0;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -193,6 +214,12 @@ test('Telegram HTTP upload stores pending Shadow drafts, deduplicates updates an
       const images = JSON.parse(options.body).contents[0].parts.filter(part => part.inline_data)
         .map(part => photos[Buffer.from(part.inline_data.data, 'base64').subarray(imageBytes.length).toString()]);
       if (images[0].quota) return new Response('{}', { status: 429 });
+      if (images[0].goldOnly) {
+        const scan = scanFixture(images);
+        scan.battleId = '960000000000000001';
+        scan.screenshots[0].battleId = scan.battleId;
+        return envelope(scan);
+      }
       if (images[0].match !== 2) return envelope(scanFixture(images));
       const partial = scanFixture(images, 'Shadow');
       partial.teamKills = 37;
@@ -240,6 +267,15 @@ test('Telegram HTTP upload stores pending Shadow drafts, deduplicates updates an
     assert.equal((await getDraft(id)).statusCode, 401);
     assert.equal((await getDraft(id, viewer)).statusCode, 404);
   }
+  assert.equal((await getDraft(first.body.id, admin)).body.submission.submitter.role, 'telegram');
+  const status = (user, id) => repository.transaction(() => call(submissions, {
+    query: { source: 'telegram' }, headers: validHeaders(),
+    body: { message: { chat: { id: user, type: 'private' }, from: { id: user }, text: `/qoralama ${id}` } }
+  }));
+  assert.equal((await status(200, first.body.id)).body.command, 'submission_status');
+  assert.match(outgoing.at(-1).text, /tasdig‘ini kutmoqda/);
+  assert.equal((await status(100, first.body.id)).body.command, 'submission_status');
+  assert.match(outgoing.at(-1).text, /kirish yopiq/);
   assert.deepEqual((await getDraft(first.body.id, viewer)).body, (await getDraft('sub_000000000000000000000000', admin)).body);
 
   const rejected = await upload(303, 'missing');
@@ -293,6 +329,20 @@ test('Telegram HTTP upload stores pending Shadow drafts, deduplicates updates an
   assert.equal(corrected.statusCode, 200, JSON.stringify(corrected.body));
   assert.equal(corrected.body.match.playerStats.find(row => row.playerId === shadow.id).goldEarned, 15807);
   assert.deepEqual([corrected.body.match.teamKills, corrected.body.match.enemyKills], [37, 37]);
+
+  const scoreboard = await upload(310, 'gold');
+  assert.equal(scoreboard.body.submissionCreated, true);
+  const goldDraft = (await getDraft(scoreboard.body.id, admin)).body.submission;
+  const approvedGold = await repository.transaction(() => call(submissions, {
+    method: 'PATCH', headers: { authorization: `Bearer ${admin}` }, body: {
+      id: goldDraft.id, action: 'correct_approve', expectedUpdatedAt: goldDraft.updatedAt,
+      draft: { ...goldDraft.draft, playerStats: [{ ...goldDraft.draft.playerStats[0], heroUsed: 'Aulus' }] }
+    }
+  }));
+  assert.equal(approvedGold.statusCode, 200, JSON.stringify(approvedGold.body));
+  assert.equal(approvedGold.body.match.playerStats[0].goldEarned, 13206);
+  await status(200, scoreboard.body.id);
+  assert.match(outgoing.at(-1).text, /tasdiqlandi/);
 });
 
 test('daily summary requires a current admin session; viewer, bot and revoked sessions cannot send it', async t => {

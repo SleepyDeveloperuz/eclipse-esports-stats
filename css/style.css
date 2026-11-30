@@ -212,7 +212,8 @@ code, kbd, samp, pre {
 /* ==========================================================================
    App Shell Layout
    ========================================================================== */
-.access-locked .app-container {
+.access-locked .app-container,
+.access-locked .mobile-dock {
   visibility: hidden;
 }
 
@@ -2916,6 +2917,10 @@ button.sidebar-status-pill:focus-visible {
 .modal-overlay.active {
   opacity: 1;
   visibility: visible;
+}
+
+.modal-overlay.active[data-mandatory="true"] {
+  transition-property: opacity;
 }
 
 .modal {

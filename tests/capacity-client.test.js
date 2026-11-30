@@ -24,7 +24,7 @@ function setup({ initial, fetchImpl = async () => { throw new Error('Unexpected 
   const storage = new Storage();
   for (const [key, value] of Object.entries(initial || {})) storage.setItem(key, value);
   const window = { dispatchEvent() {}, EclipseApp: { authManager: { getToken: () => 'fixture', getAccessToken: () => 'fixture' }, heroDb: { heroes: [], getAll() { return this.heroes; } } } };
-  const context = vm.createContext({ window, localStorage: storage, navigator: { onLine: true }, fetch: fetchImpl,
+  const context = vm.createContext({ window, localStorage: storage, navigator: { onLine: true }, fetch: fetchImpl, AbortSignal,
     console: { warn() {}, error() {} }, CustomEvent: class {}, Date });
   for (const name of ['date-utils', 'data', 'cloud']) vm.runInContext(readFileSync(new URL(`../js/${name}.js`, import.meta.url), 'utf8'), context);
   const db = new window.DataStore();

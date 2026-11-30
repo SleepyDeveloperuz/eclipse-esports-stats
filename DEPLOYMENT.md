@@ -1,6 +1,6 @@
 # Eclipse Esports — Deployment & Infrastructure Guide
 
-Current release: **v2.44.0 — Match kiritish va tekshirish**
+Current release: **v2.45.0 — Match saqlash va Telegram qoralamalari**
 
 ---
 
@@ -18,6 +18,7 @@ Configure these variables in **Vercel → Project Settings → Environment Varia
 | `TELEGRAM_CHAT_ID` | For notifications | Alert destination. A positive private chat ID is also the legacy captain identity; a group ID never grants approval rights. |
 | `TELEGRAM_CAPTAIN_USER_ID` | For review actions | Positive numeric captain user ID, checked against the callback sender. Overrides the positive `TELEGRAM_CHAT_ID` fallback. |
 | `TELEGRAM_ALLOWED_USER_IDS` | For teammate DMs | Comma-separated positive user IDs permitted private commands and photo uploads. Captain is included automatically; empty means captain only. |
+| `TELEGRAM_ROSTER_MAP` | Optional | JSON object mapping approved Telegram user IDs to roster player IDs. /qoralama checks the original sender in the bot’s private chat. |
 | `TELEGRAM_GROUP_ID` | For group access | The only group where human members can run team commands and receive announcements. Group membership does not grant private upload or review rights. |
 | `TELEGRAM_WEBHOOK_SECRET` | For webhook ingestion | Required shared secret registered with Telegram and checked on every webhook POST. Missing configuration disables ingestion. |
 | `TURSO_DATABASE_URL` | For Turso | Primary team database address. Turso takes precedence over Redis when both Turso values are configured. |

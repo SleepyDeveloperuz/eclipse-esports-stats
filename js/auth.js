@@ -5,6 +5,8 @@ window.AuthManager = class AuthManager {
     this.SESSION_KEY = 'eclipse_admin_session';
     this.VIEWER_TOKEN_KEY = 'eclipse_viewer_token';
     this.VOTER_KEY = 'eclipse_briefing_voter';
+    this.verifiedAdminToken = '';
+    this.viewerSurfaceLocked = false;
     this.viewerPromptOpen = false;
     this.viewerPromptMandatory = false;
     this.viewerGateRequired = false;
@@ -16,7 +18,9 @@ window.AuthManager = class AuthManager {
   }
 
   getToken() {
-    return sessionStorage.getItem(this.TOKEN_KEY) || '';
+    if (this.viewerSurfaceLocked) return '';
+    const storedToken = sessionStorage.getItem(this.TOKEN_KEY);
+    return storedToken === this.verifiedAdminToken ? storedToken : '';
   }
 
   async requestJSON(path, options = {}) {
@@ -46,7 +50,7 @@ window.AuthManager = class AuthManager {
   }
 
   getAccessToken() {
-    return this.getToken() || this.getViewerToken();
+    return this.viewerSurfaceLocked ? '' : this.getToken() || this.getViewerToken();
   }
 
   getVoterId() {
@@ -63,6 +67,7 @@ window.AuthManager = class AuthManager {
   }
 
   lockViewerSurface() {
+    this.viewerSurfaceLocked = true;
     if (typeof document === 'undefined') return;
     document.documentElement.dataset.viewerAccess = 'locked';
     const app = document.querySelector('.app-container');
@@ -73,6 +78,7 @@ window.AuthManager = class AuthManager {
   }
 
   unlockViewerSurface() {
+    this.viewerSurfaceLocked = false;
     if (typeof document === 'undefined') return;
     document.documentElement.dataset.viewerAccess = 'granted';
     const app = document.querySelector('.app-container');
@@ -84,6 +90,7 @@ window.AuthManager = class AuthManager {
 
   clearInvalidToken(tokenType) {
     if (tokenType === 'admin') {
+      this.verifiedAdminToken = '';
       sessionStorage.removeItem(this.TOKEN_KEY);
       sessionStorage.removeItem(this.SESSION_KEY);
       this.updateUI();
@@ -92,7 +99,7 @@ window.AuthManager = class AuthManager {
     }
   }
 
-  async ensureViewerAccess({ forceCheck = false } = {}) {
+  async ensureViewerAccess({ onRetry = () => this.ensureViewerAccess() } = {}) {
     if (typeof location !== 'undefined' && location.protocol === 'file:') {
       // A file:// preview can only expose data already stored on this device;
       // it has no server endpoint or remote team dataset to protect.
@@ -103,48 +110,32 @@ window.AuthManager = class AuthManager {
 
     this.lockViewerSurface();
     this.viewerAccessPromise = (async () => {
-      const candidates = [
-        { type: 'admin', token: this.getToken() },
-        { type: 'viewer', token: this.getViewerToken() },
-        { type: 'anonymous', token: '' }
-      ].filter((candidate, index, list) => (
-        index === list.findIndex(item => item.token === candidate.token)
-      ));
-
-      let response = null;
-      let payload = {};
       try {
-        for (const candidate of candidates) {
-          const headers = candidate.token ? { Authorization: `Bearer ${candidate.token}` } : {};
-          ({ response, payload } = await this.requestJSON('/api/auth?scope=viewer', { headers, cache: 'no-store' }));
-          if (response.ok && payload.valid === true) {
-            this.viewerGateRequired = payload.viewerRequired === true;
-            this.unlockViewerSurface();
-            return true;
-          }
-          if (response.status !== 401) break;
-          if (candidate.type !== 'anonymous') this.clearInvalidToken(candidate.type);
+        const hasSavedAdmin = Boolean(sessionStorage.getItem(this.TOKEN_KEY) && sessionStorage.getItem(this.SESSION_KEY) === 'true');
+        if (hasSavedAdmin && !await this.validateSession()) return this.waitForViewerLogin();
+
+        const adminToken = this.verifiedAdminToken;
+        const viewerToken = this.getViewerToken();
+        const token = adminToken || viewerToken;
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const { response, payload } = await this.requestJSON('/api/auth?scope=viewer', { headers, cache: 'no-store' });
+        if (token && token !== sessionStorage.getItem(adminToken ? this.TOKEN_KEY : this.VIEWER_TOKEN_KEY)) return this.waitForViewerLogin();
+        if (response.ok && payload?.valid === true) {
+          this.viewerGateRequired = payload.viewerRequired === true;
+          this.unlockViewerSurface();
+          if (this.viewerPromptOpen) this.closeModal({ force: true });
+          this.updateUI();
+          return true;
         }
-      } catch (error) {
-        this.showViewerUnavailableModal('Kirish serveri bilan bog‘lanib bo‘lmadi. Internetni tekshirib, qayta urining.');
-        return false;
+        if (response.status === 401 && payload?.viewerRequired !== false) {
+          if (token) this.clearInvalidToken(adminToken ? 'admin' : 'viewer');
+          return this.waitForViewerLogin();
+        }
+      } catch {
+        // Network and server errors keep saved credentials available for retry.
       }
-
-      if (response?.status === 401 && payload.viewerRequired !== false) {
-        this.viewerGateRequired = true;
-        return new Promise(resolve => {
-          this.viewerAccessWaiters.push(resolve);
-          if (!this.showViewerLoginModal(null, { mandatory: true })) {
-            this.viewerAccessWaiters = this.viewerAccessWaiters.filter(waiter => waiter !== resolve);
-            resolve(false);
-          }
-        });
-      }
-
-      const message = payload.error || (response?.status === 404
-        ? 'Kirish endpointi topilmadi. Vercel serverless API sozlamasini tekshiring.'
-        : 'Jamoa kirish himoyasini tekshirib bo‘lmadi.');
-      this.showViewerUnavailableModal(message);
+      this.verifiedAdminToken = '';
+      this.showViewerUnavailableModal('Internet aloqasini tekshiring yoki birozdan keyin qayta urining.', onRetry);
       return false;
     })().finally(() => {
       this.viewerAccessPromise = null;
@@ -153,28 +144,33 @@ window.AuthManager = class AuthManager {
     return this.viewerAccessPromise;
   }
 
-  async validateSession() {
-    const token = this.getToken();
-    if (!token || sessionStorage.getItem(this.SESSION_KEY) !== 'true') {
-      this.updateUI();
-      return false;
-    }
+  waitForViewerLogin() {
+    this.viewerGateRequired = true;
+    return new Promise(resolve => {
+      this.viewerAccessWaiters.push(resolve);
+      if (!this.showViewerLoginModal(null, { mandatory: true })) {
+        this.viewerAccessWaiters = this.viewerAccessWaiters.filter(waiter => waiter !== resolve);
+        resolve(false);
+      }
+    });
+  }
 
-    // Keep the UI responsive, then verify the signed session with the server.
-    this.updateUI();
-    try {
-      const { response } = await this.requestJSON('/api/auth', {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: 'no-store'
-      });
-      if (!response.ok) throw new Error('Session invalid');
-      return true;
-    } catch {
-      sessionStorage.removeItem(this.TOKEN_KEY);
-      sessionStorage.removeItem(this.SESSION_KEY);
-      this.updateUI();
+  async validateSession() {
+    this.verifiedAdminToken = '';
+    const token = sessionStorage.getItem(this.TOKEN_KEY);
+    if (!token || sessionStorage.getItem(this.SESSION_KEY) !== 'true') return false;
+    const { response, payload } = await this.requestJSON('/api/auth', {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store'
+    });
+    if (token !== sessionStorage.getItem(this.TOKEN_KEY)) return false;
+    if (response.status === 401) {
+      this.clearInvalidToken('admin');
       return false;
     }
+    if (!response.ok || payload?.valid !== true) throw new Error('Kirishni tekshirib bo‘lmadi');
+    this.verifiedAdminToken = token;
+    return true;
   }
 
   async login(enteredPassword) {
@@ -193,6 +189,7 @@ window.AuthManager = class AuthManager {
       if (res.ok && data.token && data.role === 'admin') {
         sessionStorage.setItem(this.TOKEN_KEY, data.token);
         sessionStorage.setItem(this.SESSION_KEY, 'true');
+        this.verifiedAdminToken = data.token;
         this.updateUI();
         if (window.showToast) window.showToast("👑 Admin rejimi faollashdi! Xavfsiz server sessiyasi ochildi.", "success");
         return true;
@@ -231,10 +228,12 @@ window.AuthManager = class AuthManager {
       if (data.role === 'admin') {
         sessionStorage.setItem(this.TOKEN_KEY, data.token);
         sessionStorage.setItem(this.SESSION_KEY, 'true');
+        this.verifiedAdminToken = data.token;
         if (data.viewerToken) sessionStorage.setItem(this.VIEWER_TOKEN_KEY, data.viewerToken);
         this.updateUI();
         window.showToast?.('👑 Admin rejimi faollashdi', 'success');
       } else {
+        this.verifiedAdminToken = '';
         sessionStorage.removeItem(this.TOKEN_KEY);
         sessionStorage.removeItem(this.SESSION_KEY);
         sessionStorage.setItem(this.VIEWER_TOKEN_KEY, data.token);
@@ -258,9 +257,11 @@ window.AuthManager = class AuthManager {
   }
 
   async completeViewerAccess() {
+    const wasLocked = this.viewerSurfaceLocked;
     this.viewerGateRequired = true;
     this.unlockViewerSurface();
     this.closeModal({ force: true });
+    if (wasLocked) this.updateUI();
 
     const waiters = this.viewerAccessWaiters.splice(0);
     waiters.forEach(resolve => resolve(true));
@@ -384,7 +385,7 @@ window.AuthManager = class AuthManager {
     return true;
   }
 
-  showViewerUnavailableModal(message) {
+  showViewerUnavailableModal(message, onRetry = () => this.ensureViewerAccess()) {
     const modalOverlay = document.getElementById('modalOverlay');
     const modalContent = document.getElementById('modalContent');
     if (!modalOverlay || !modalContent) return false;
@@ -394,11 +395,10 @@ window.AuthManager = class AuthManager {
     modalContent.innerHTML = `
       <section class="auth-dialog auth-dialog--viewer" aria-labelledby="viewerGateErrorTitle">
         <div class="auth-dialog__mark" aria-hidden="true"><i class="fa-solid fa-shield-halved"></i></div>
-        <p class="eyebrow">ACCESS LOCKED</p>
-        <h3 id="viewerGateErrorTitle">Kirish himoyasi tekshirilmadi</h3>
+        <h3 id="viewerGateErrorTitle" role="alert">Kirishni tekshirib bo‘lmadi</h3>
         <p>${this.escapeHtml(message)}</p>
         <div class="auth-dialog__actions">
-          <button type="button" class="btn btn-primary" id="viewer-access-retry">Qayta tekshirish</button>
+          <button type="button" class="btn btn-primary" id="viewer-access-retry">Qayta urinish</button>
         </div>
         <a class="btn btn-secondary public-meta-link" href="/meta-lab">Meta Lab’ni parolsiz ko‘rish</a>
         <button type="button" class="btn btn-secondary" data-pwa-install>Ilovani o‘rnatish</button>
@@ -410,11 +410,12 @@ window.AuthManager = class AuthManager {
     modalOverlay.style.display = 'flex';
     document.body.style.overflow = 'hidden';
     this.enableMandatoryModalGuard(modalOverlay);
-    document.getElementById('viewer-access-retry')?.addEventListener('click', async event => {
+    const retry = document.getElementById('viewer-access-retry');
+    requestAnimationFrame(() => retry?.focus());
+    retry?.addEventListener('click', async event => {
       event.currentTarget.disabled = true;
       this.closeModal({ force: true });
-      const granted = await this.ensureViewerAccess({ forceCheck: true });
-      if (granted && window.location?.reload) window.location.reload();
+      await onRetry();
     });
     return true;
   }
@@ -429,9 +430,7 @@ window.AuthManager = class AuthManager {
   }
 
   logout() {
-    sessionStorage.removeItem(this.TOKEN_KEY);
-    sessionStorage.removeItem(this.SESSION_KEY);
-    this.updateUI();
+    this.clearInvalidToken('admin');
     if (window.showToast) window.showToast("Kuzatuvchi rejimiga o'tildi (Faqat ko'rish).", "info");
     
     // If currently on admin-only page, navigate to dashboard
@@ -556,7 +555,7 @@ window.AuthManager = class AuthManager {
   }
 
   updateUI() {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || this.viewerSurfaceLocked) return;
     const isAdmin = this.isAdmin();
 
     const progress = window.EclipseApp?.progressHub;

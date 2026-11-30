@@ -33,3 +33,5 @@ jobs:
         run: npm ci --include=dev --ignore-scripts
       - name: Check, test and build
         run: npm run build
+      - name: Chrome smoke test of built app
+        run: npm run test:browser

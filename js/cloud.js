@@ -151,7 +151,7 @@ window.CloudSync = class CloudSync {
     try {
       const token = window.EclipseApp?.authManager?.getAccessToken?.() || '';
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await fetch(url, { headers, cache: 'no-store' });
+      const res = await fetch(url, { headers, cache: 'no-store', signal: AbortSignal.timeout(20000) });
       if (!res.ok) {
         const payload = await res.json().catch(() => ({}));
         if (res.status === 401) {
@@ -322,7 +322,7 @@ window.CloudSync = class CloudSync {
   async fetchRemoteSnapshot() {
     const token = window.EclipseApp?.authManager?.getAccessToken?.() || '';
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
-    const response = await fetch(this.getEffectiveUrl(), { headers, cache: 'no-store' });
+    const response = await fetch(this.getEffectiveUrl(), { headers, cache: 'no-store', signal: AbortSignal.timeout(20000) });
     if (!response.ok) throw new Error('Cloud yangiliklarini olib bo‘lmadi');
     const data = await response.json();
     if (!data || !Array.isArray(data.players) || !Array.isArray(data.matches)) {
@@ -507,7 +507,8 @@ window.CloudSync = class CloudSync {
       const res = await fetch(url, {
         method: 'POST',
         headers,
-        body: JSON.stringify(requestPayload)
+        body: JSON.stringify(requestPayload),
+        signal: AbortSignal.timeout(30000)
       });
 
       const payload = await res.json().catch(() => ({}));
