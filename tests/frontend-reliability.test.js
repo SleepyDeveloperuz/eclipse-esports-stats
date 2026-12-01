@@ -49,6 +49,12 @@ function history(t) {
   return { w, app, input, type, clock, renders, setRows: value => { rows = value; } };
 }
 
+function chooseLosses(w) {
+  const filter = w.document.querySelector('[data-history-filter="result"]');
+  filter.value = 'losses';
+  filter.dispatchEvent(new w.Event('change'));
+}
+
 test('history search batches rapid typing, keeps focus and uses current roster names', t => {
   const h = history(t); const original = h.input;
   h.type('S'); h.type('Shadow'); h.type('Shadow as always');
@@ -63,7 +69,7 @@ test('history search batches rapid typing, keeps focus and uses current roster n
 
 test('returning to history keeps query/filter consistent and does not duplicate input listeners', t => {
   const h = history(t);
-  h.type('Miya'); h.w.document.querySelector('[data-filter="losses"]').click();
+  h.type('Miya'); chooseLosses(h.w);
   assert.deepEqual(h.renders.at(-1).matches.map(row => row.id), ['m2']);
   assert.equal(h.clock.fire(150), 0, 'Click flushes the pending query');
   h.app.navigate('dashboard'); h.app.navigate('match-history');
@@ -91,7 +97,7 @@ test('Enter and native clear apply search immediately; unknown results are not l
   assert.equal(h.renders.at(-1).matches.length, 1); assert.equal(h.clock.fire(150), 0);
   h.input.value = ''; h.input.dispatchEvent(new h.w.Event('search'));
   assert.equal(h.renders.at(-1).matches.length, 3);
-  h.w.document.querySelector('[data-filter="losses"]').click();
+  chooseLosses(h.w);
   assert.deepEqual(h.renders.at(-1).matches.map(row => row.id), ['m2']);
 });
 

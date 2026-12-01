@@ -25,6 +25,7 @@
         { id: 'page-metalab', label: 'Meta Lab (MLBB Tierlist)', group: 'Sahifalar', icon: 'fa-ranking-star', url: '/meta-lab' },
         { id: 'page-submissions', label: 'Match kiritish (Hub / Skaner)', group: 'Sahifalar', icon: 'fa-satellite-dish', page: 'submissions', url: '/#submissions' },
         { id: 'page-add-match', label: 'Qo‘lda kiritish (Admin)', group: 'Sahifalar', icon: 'fa-keyboard', page: 'add-match', url: '/#add-match' },
+        { id: 'page-queue', label: 'Tekshiruv navbati', group: 'Sahifalar', icon: 'fa-inbox', page: 'review-queue' },
         { id: 'page-settings', label: 'Sozlamalar', group: 'Sahifalar', icon: 'fa-gear', page: 'settings', url: '/#settings' }
       ];
     }
@@ -34,7 +35,7 @@
         { id: 'act-daily-scrim', label: 'Kunlik Scrim Hisoboti (Telegram / Discord / HD Rasm)', group: 'Amallar', icon: 'fa-file-invoice', action: 'dailyScrim' },
         { id: 'act-draft-assistant', label: 'Draft Assistant (Pick & Ban Helper)', group: 'Amallar', icon: 'fa-shield-halved', action: 'draftAssistant' },
         { id: 'act-export-tier', label: 'Meta Tierlistni PNG eksport qilish', group: 'Amallar', icon: 'fa-file-image', action: 'exportTier' },
-        { id: 'act-changelog', label: 'Versiya yangiliklari (v2.45.0 Changelog)', group: 'Yordam', icon: 'fa-sparkles', action: 'changelog' },
+        { id: 'act-changelog', label: 'Versiya yangiliklari (v2.46.0 Changelog)', group: 'Yordam', icon: 'fa-sparkles', action: 'changelog' },
         { id: 'act-hotkeys', label: 'Klaviatura tugmalari yordamchisi (?)', group: 'Yordam', icon: 'fa-keyboard', action: 'hotkeys' },
         { id: 'act-filter-exp', label: 'EXP Lane qahramonlarini ko‘rish', group: 'Layn filtri', icon: 'fa-shield-halved', lane: 'exp' },
         { id: 'act-filter-gold', label: 'Gold Lane qahramonlarini ko‘rish', group: 'Layn filtri', icon: 'fa-coins', lane: 'gold' },
@@ -209,18 +210,38 @@
       else this.open();
     }
 
+    getTeamResults(query) {
+      const app = window.EclipseApp;
+      if (!query || document.documentElement.dataset.viewerAccess === 'locked' || !app?.dataStore) return [];
+      const players = app.dataStore.getAllPlayers?.() || app.dataStore.getPlayers();
+      const normalize = value => String(value || '').normalize('NFKC').toLowerCase();
+      const matches = app.dataStore.getMatches()
+        .filter(match => [match.sourceBattleId, match.id].some(id => normalize(id).includes(query)))
+        .slice(0, 8).map(match => ({
+          id: `match-${match.id}`, matchId: match.id, label: match.sourceBattleId || match.id,
+          subtitle: `${match.date} · ${match.matchType || ''}`, group: 'Matchlar', icon: 'fa-trophy'
+        }));
+      return [...players.flatMap(player => {
+        const alias = (player.aliases || []).find(name => normalize(name).includes(query));
+        if (!alias && !normalize(player.name).includes(query)) return [];
+        return [{ id: `roster-${player.id}`, playerId: player.id, label: player.name,
+          subtitle: alias || player.primaryRole, group: 'Jamoa tarkibi', icon: 'fa-users' }];
+      }), ...matches];
+    }
+
     renderItems(query) {
-      const q = query.toLowerCase();
+      const q = query.normalize('NFKC').trim().toLowerCase();
       const allItems = [
-        ...CommandPalette.STATIC_PAGES,
+        ...this.getTeamResults(q),
+        ...CommandPalette.STATIC_PAGES.filter(item => !['settings', 'add-match', 'review-queue'].includes(item.page) || window.EclipseApp?.authManager?.isAdmin()),
         ...CommandPalette.QUICK_ACTIONS,
         ...this.getHeroList()
       ];
 
       this.filteredItems = q
         ? allItems.filter(item => {
-            const matchLabel = item.label.toLowerCase().includes(q);
-            const matchSub = item.subtitle ? item.subtitle.toLowerCase().includes(q) : false;
+            const matchLabel = item.label.normalize('NFKC').toLowerCase().includes(q);
+            const matchSub = item.subtitle ? item.subtitle.normalize('NFKC').toLowerCase().includes(q) : false;
             const matchGroup = item.group ? item.group.toLowerCase().includes(q) : false;
             return matchLabel || matchSub || matchGroup;
           }).slice(0, 30)
@@ -303,6 +324,9 @@
       const item = this.filteredItems[this.selectedIndex];
       if (!item) return;
       this.close();
+
+      if (item.playerId) return window.EclipseApp?.showPlayerProfile(item.playerId);
+      if (item.matchId) return window.EclipseApp?.openHistoryMatch(item.matchId);
 
       // 1. Navigation
       if (item.page && window.EclipseApp?.navigate) {

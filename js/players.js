@@ -508,7 +508,10 @@ window.PlayerManager = class PlayerManager {
 
     const players = this.db.getAllPlayers?.() || this.db.getPlayers();
     const player = players.find(p => p.id === playerId);
-    if (!player) return;
+    if (!player) {
+      container.innerHTML = '<p>O‘yinchi topilmadi.</p>';
+      return;
+    }
 
     const stats = this.statsEngine.getPlayerStats(matches, playerId);
     const roleBreakdown = this.statsEngine.getPlayerRoleBreakdown(matches, playerId);
@@ -852,9 +855,12 @@ window.PlayerManager = class PlayerManager {
       </div>
     `;
 
-    container.querySelector('.back-to-players')?.addEventListener('click', () => {
-      window.EclipseApp.navigate('players');
-    });
+    const back = container.querySelector('.back-to-players');
+    const fromHistory = window.history?.state?.profileFromHistory;
+    if (back) {
+      if (fromHistory) back.textContent = '← Matchlarga qaytish';
+      back.onclick = () => fromHistory ? window.history.back() : window.EclipseApp.navigate('players');
+    }
 
     container.querySelector('#sharePlayerCardBtn')?.addEventListener('click', async (e) => {
       const btn = e.currentTarget;
@@ -896,7 +902,7 @@ window.PlayerManager = class PlayerManager {
     window.EclipseCoach?.render(container.querySelector('[data-player-coach]'), window.EclipseApp, { playerId });
   }
 
-  showEditModal(playerId) {
+  showEditModal(playerId, suggestedHero = null, suggestedStatus = '') {
     if (window.EclipseApp.authManager && !window.EclipseApp.authManager.isAdmin()) {
       window.EclipseApp.authManager.showLoginModal();
       return;
@@ -917,16 +923,57 @@ window.PlayerManager = class PlayerManager {
       <label><input type="checkbox" name="captain" ${player.captain ? 'checked' : ''}> Captain belgisi (admin huquqini bermaydi)</label>
       <label>Teglar<input class="form-input" name="tags" maxlength="128" value="${this.escapeHtml((player.tags || []).join(', '))}" placeholder="Masalan: Shotcaller, Flex, Initiator"></label>
       <p>Vergul bilan ajrating: ko‘pi bilan 5 ta teg, har biri 24 belgigacha. Layn matchlardagi tarixiy rollarni o‘zgartirmaydi.</p>
-      <fieldset><legend><i class="fa-solid fa-layer-group"></i> Hero pool · Chuqurlik matritsasi (Captain tanlovi)</legend>
-        <label>🌟 Comfort · Qulay herolar<input class="form-input" name="pool_comfort" maxlength="1700" value="${this.escapeHtml((player.heroPool || []).filter(hero => hero.status === 'comfort').map(hero => hero.heroName).join(', '))}" placeholder="Chou, Khufra, Paquito"></label>
-        <label>⚔️ Backup · Zaxira herolar<input class="form-input" name="pool_backup" maxlength="1700" value="${this.escapeHtml((player.heroPool || []).filter(hero => hero.status === 'backup').map(hero => hero.heroName).join(', '))}" placeholder="Grock, Minotaur, Ruby"></label>
-        <label>📚 Learning · O‘rganilayotgan herolar<input class="form-input" name="pool_learning" maxlength="1700" value="${this.escapeHtml((player.heroPool || []).filter(hero => hero.status === 'learning').map(hero => hero.heroName).join(', '))}" placeholder="Franco, Kaja, Diggie"></label>
-        <small>Katalogdagi nomlarni vergul bilan ajrating. Jami 20 tagacha; bir hero faqat bitta toifada.</small>
+      <fieldset><legend>Hero pool · Kapitan tanlovi</legend>
+        <div data-roster-pool-rows></div>
+        <label>Hero qidirish<input class="form-input" type="search" data-roster-hero-search placeholder="Hero nomini yozing"></label>
+        <label>Katalog<select class="form-select" data-roster-hero><option value="">Tanlang…</option></select></label>
+        <label>Toifa<select class="form-select" data-roster-category>${this.heroPoolOptions()}</select></label>
+        <button type="button" class="btn btn-secondary" data-roster-add-hero>Hero qo‘shish</button>
+        <small>Jami 20 tagacha hero.</small>
       </fieldset>
       <p role="status" data-roster-status></p><div class="roster-edit-actions"><button type="button" class="btn btn-secondary" data-cancel>Bekor qilish</button><button class="btn btn-primary" type="submit">Saqlash</button></div></form>`;
     document.body.append(dialog);
     dialog.addEventListener('close', () => dialog.remove());
     dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+    const catalog = window.EclipseApp.heroDb?.getAll?.() || [];
+    const pool = new Map((player.heroPool || []).map(entry => [entry.heroId, { ...entry }]));
+    if (suggestedHero && (pool.has(suggestedHero.id) || pool.size < 20)) {
+      pool.set(suggestedHero.id, { heroId: suggestedHero.id, heroName: suggestedHero.name, status: suggestedStatus });
+    }
+    const rows = dialog.querySelector('[data-roster-pool-rows]');
+    const search = dialog.querySelector('[data-roster-hero-search]');
+    const select = dialog.querySelector('[data-roster-hero]');
+    const statusLabel = dialog.querySelector('[data-roster-status]');
+    const drawPool = () => {
+      rows.innerHTML = [...pool.values()].map(entry => `<div class="roster-pool-edit-row">
+        <label>${this.escapeHtml(entry.heroName)}<select class="form-select" data-pool-status="${entry.heroId}">${this.heroPoolOptions(entry.status)}</select></label>
+        <button type="button" class="btn btn-secondary" data-pool-remove="${entry.heroId}">Olib tashlash</button>
+      </div>`).join('');
+    };
+    rows.onchange = event => {
+      const entry = pool.get(Number(event.target.dataset.poolStatus));
+      if (entry) entry.status = event.target.value;
+    };
+    rows.onclick = event => {
+      if (pool.delete(Number(event.target.dataset.poolRemove))) drawPool();
+    };
+    const drawCatalog = () => {
+      const query = search.value.trim().toLowerCase();
+      select.innerHTML = '<option value="">Tanlang…</option>' + catalog.filter(hero => hero.name.toLowerCase().includes(query))
+        .map(hero => `<option value="${Number(hero.id)}">${this.escapeHtml(hero.name)}</option>`).join('');
+      if (query && select.options.length === 2) select.selectedIndex = 1;
+    };
+    search.oninput = drawCatalog;
+    dialog.querySelector('[data-roster-add-hero]').onclick = () => {
+      const hero = catalog.find(entry => Number(entry.id) === Number(select.value));
+      if (!hero) { statusLabel.textContent = 'Katalogdan hero tanlang.'; return; }
+      if (!pool.has(Number(hero.id)) && pool.size >= 20) { statusLabel.textContent = 'Hero pool chegarasi — 20 ta.'; return; }
+      pool.set(Number(hero.id), { heroId: Number(hero.id), heroName: hero.name, status: dialog.querySelector('[data-roster-category]').value });
+      statusLabel.textContent = '';
+      drawPool();
+    };
+    drawCatalog();
+    drawPool();
     dialog.querySelector('form').onsubmit = async event => {
       event.preventDefault();
       if (!window.EclipseApp.authManager?.isAdmin()) { dialog.close(); return; }
@@ -935,23 +982,17 @@ window.PlayerManager = class PlayerManager {
       const realName = form.elements.realName.value.trim() || null;
       const tags = form.elements.tags.value.split(',').map(tag => tag.trim()).filter(Boolean);
       if (!name || tags.length > 5 || tags.some(tag => tag.length > 24)) { status.textContent = 'Ism va teglar chegarasini tekshiring.'; return; }
-      const heroPool = [], poolIds = new Set();
-      const catalog = window.EclipseApp.heroDb?.getAll?.() || [];
-      for (const state of ['comfort', 'backup', 'learning']) {
-        for (const raw of form.elements[`pool_${state}`].value.split(',').map(value => value.trim()).filter(Boolean)) {
-          const hero = catalog.find(item => item.name.toLocaleLowerCase('en-US') === raw.toLocaleLowerCase('en-US')) || (player.heroPool || []).find(item => item.heroName.toLocaleLowerCase('en-US') === raw.toLocaleLowerCase('en-US'));
-          const id = Number(hero?.id || hero?.heroId);
-          if (!Number.isSafeInteger(id) || id < 1 || poolIds.has(id) || heroPool.length >= 20) { status.textContent = `Hero pool: “${raw}” katalogda yo‘q, takrorlangan yoki limit oshgan.`; return; }
-          poolIds.add(id); heroPool.push({ heroId: id, heroName: hero.name || hero.heroName, status: state });
-        }
-      }
+      const heroPool = [...pool.values()];
       const save = form.querySelector('[type="submit"]'); if (save.disabled) return; save.disabled = true;
       this.db.updatePlayer(playerId, { name, realName, primaryRole: form.elements.primaryRole.value || null, secondaryRole: form.elements.secondaryRole.value || null, captain: form.elements.captain.checked, tags, heroPool });
       try {
         const cloud = window.EclipseApp.cloudSync;
         if (cloud?.isConfigured() && await cloud.syncUp() === false) throw new Error('Cloud sync failed');
-        this.renderPlayersList('playersListContainer'); dialog.close();
-        window.showToast?.('Asosiy layn va teglar saqlandi.', 'success');
+        dialog.close();
+        const app = window.EclipseApp;
+        if (app.currentRoute === 'player-profile') this.renderPlayerProfile('playerProfileContainer', playerId, app.getAnalyticsMatches(this.db.getMatches()));
+        else this.renderPlayersList('playersListContainer');
+        window.showToast?.('O‘yinchi profili saqlandi.', 'success');
       } catch (_) { status.textContent = 'Qurilmada saqlandi, serverga yuborilmadi. Ulanishni tekshirib qayta saqlang.'; }
       finally { save.disabled = false; }
     };
@@ -1130,12 +1171,20 @@ window.PlayerManager = class PlayerManager {
     `;
   }
 
+  heroPoolOptions(selected = '') {
+    return [['comfort', 'Comfort'], ['backup', 'Backup'], ['learning', 'Learning']]
+      .map(([value, label]) => `<option value="${value}"${selected === value ? ' selected' : ''}>${label}</option>`).join('');
+  }
+
   renderRosterHeroPool(mount, player) {
     const evidence = window.EclipseRosterEvidence;
     if (!mount || !evidence) return;
     const esc = value => this.escapeHtml(value);
     const resolve = row => window.EclipseApp?.heroDb?.resolve(row);
     const labels = { comfort: 'Comfort', backup: 'Backup', learning: 'Learning', limited: 'Namuna kam' };
+    const canEdit = window.EclipseApp?.authManager?.isAdmin();
+    const assignment = row => canEdit && Number.isSafeInteger(Number(row.hero?.id)) && Number(row.hero.id) > 0
+      ? `<label class="roster-pool-assign">Belgilash<select class="form-select" data-assign-hero="${Number(row.hero.id)}"><option value="">Toifa tanlang…</option>${this.heroPoolOptions()}</select></label>` : '';
     const options = rows => rows.map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`).join('');
     const manual = Object.entries(labels).slice(0, 3).map(([status, label]) => {
       const entries = (player.heroPool || []).filter(hero => hero.status === status);
@@ -1163,13 +1212,22 @@ window.PlayerManager = class PlayerManager {
       const filters = Object.fromEntries(controls.map(control => [control.name, control.value]));
       const pool = evidence.heroPool(this.db.getMatches(), player.id, resolve, filters);
       mount.querySelector('[data-pool-preview]').innerHTML = pool.heroes.slice(0, 2).map(row =>
-        `<div>${evidence.portrait(row.hero, esc)}<span><strong>${esc(row.hero.name)}</strong><small>${row.count} match · ${evidence.rate(row.winRate)} WR · ${evidence.rate(row.useRate)} ulush · ${labels[row.category]}</small></span></div>`).join('');
+        `<div>${evidence.portrait(row.hero, esc)}<span><strong>${esc(row.hero.name)}</strong><small>${row.count} match · ${evidence.rate(row.winRate)} WR · ${evidence.rate(row.useRate)} ulush · ${labels[row.category]}</small></span>${assignment(row)}</div>`).join('');
       mount.querySelector('[data-pool-count]').textContent = `${pool.heroes.length} hero`;
       mount.querySelector('[data-pool-coverage]').textContent = `${pool.known} / ${pool.count} matchda hero ma’lum · ${pool.unknown} noma’lum · WR ${evidence.rate(pool.winRate)}`;
       if (disclosure.open) mount.querySelector('[data-pool-list]').innerHTML = pool.heroes.length ? `<ul class="evidence-hero-list">${pool.heroes.map(row => `
         <li>${evidence.portrait(row.hero, esc)}<span><strong>${esc(row.hero.name)}</strong><small>${labels[row.category]} · ${row.count} match</small></span>
           <span><strong>${evidence.rate(row.winRate)} WR</strong><small>${row.wins}W · ${row.losses}L${row.unknown ? ` · ${row.unknown} noma’lum` : ''}</small></span>
-          <span><strong>${evidence.rate(row.useRate)}</strong><small>Foydalanish</small></span></li>`).join('')}</ul>` : '<p>Mos matchlarda aniqlangan hero yo‘q.</p>';
+          <span><strong>${evidence.rate(row.useRate)}</strong><small>Foydalanish</small></span>${assignment(row)}</li>`).join('')}</ul>` : '<p>Mos matchlarda aniqlangan hero yo‘q.</p>';
+    };
+    mount.onchange = event => {
+      const select = event.target;
+      if (!select.dataset.assignHero) return;
+      const hero = window.EclipseApp?.heroDb?.getAll?.().find(entry => Number(entry.id) === Number(select.dataset.assignHero));
+      if (!hero || !select.value) return;
+      const status = select.value;
+      select.value = '';
+      this.showEditModal(player.id, { id: Number(hero.id), name: hero.name }, status);
     };
     disclosure.addEventListener('toggle', () => { if (disclosure.open) draw(); });
     controls.forEach(control => control.addEventListener('change', draw));

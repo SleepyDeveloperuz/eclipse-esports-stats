@@ -239,7 +239,7 @@ window.AuthManager = class AuthManager {
         sessionStorage.setItem(this.VIEWER_TOKEN_KEY, data.token);
         this.updateUI();
         const activeSection = typeof document === 'undefined' ? null : document.querySelector('.page-section.active');
-        if (activeSection && ['page-add-match', 'page-settings'].includes(activeSection.id)) {
+        if (activeSection && (['page-add-match', 'page-settings'].includes(activeSection.id) || window.EclipseApp?.currentRoute === 'review-queue')) {
           window.EclipseApp?.navigate('dashboard');
         }
         window.showToast?.('Eclipse Command Room ochildi', 'success');
@@ -435,12 +435,12 @@ window.AuthManager = class AuthManager {
     
     // If currently on admin-only page, navigate to dashboard
     const activeSection = document.querySelector('.page-section.active');
-    if (activeSection && (activeSection.id === 'page-add-match' || activeSection.id === 'page-settings')) {
+    if (activeSection && (activeSection.id === 'page-add-match' || activeSection.id === 'page-settings' || window.EclipseApp?.currentRoute === 'review-queue')) {
       window.EclipseApp.navigate('dashboard');
     }
   }
 
-  showLoginModal() {
+  showLoginModal(onSuccess) {
     const modalOverlay = document.getElementById('modalOverlay');
     const modalContent = document.getElementById('modalContent');
     if (!modalOverlay || !modalContent || (this.viewerPromptOpen && this.viewerPromptMandatory)) return;
@@ -527,6 +527,7 @@ window.AuthManager = class AuthManager {
 
       if (success) {
         this.closeModal();
+        onSuccess?.();
       } else if (errorMsg) {
         errorMsg.textContent = "Xato parol! Qaytadan urinib ko'ring.";
         errorMsg.style.display = 'block';
@@ -609,11 +610,7 @@ window.AuthManager = class AuthManager {
     if (activeSection) {
       const pageId = activeSection.id.replace('page-', '');
       if (pageId === 'match-history') {
-        const matches = this.db.getMatches();
-        const players = this.db.getPlayers();
-        if (window.MatchManager && window.EclipseApp && window.EclipseApp.matchManager) {
-          window.EclipseApp.matchManager.renderMatchHistory('matchHistoryContainer', matches, players);
-        }
+        window.EclipseApp?.renderFilteredHistory?.();
       } else if (pageId === 'players') {
         if (window.PlayerManager && window.EclipseApp && window.EclipseApp.playerManager) {
           window.EclipseApp.playerManager.renderAddPlayerForm('addPlayerContainer');
@@ -621,6 +618,9 @@ window.AuthManager = class AuthManager {
         }
       } else if (pageId === 'briefing') {
         window.EclipseApp?.briefingManager?.refreshForAuthChange();
+      } else if (pageId === 'dashboard' && window.EclipseApp?.currentRoute === 'dashboard') {
+        const app = window.EclipseApp;
+        if (app.authManager === this) app.renderDashboard(this.db.getMatches(), this.db.getActivePlayers?.() || this.db.getPlayers());
       } else if (pageId === 'submissions') {
         window.EclipseApp?.submissionManager?.refreshForAuthChange();
       }
@@ -632,7 +632,7 @@ window.AuthManager = class AuthManager {
       callback();
     } else {
       if (window.showToast) window.showToast("Bu amalni bajarish uchun Admin parolini kiriting", "warning");
-      this.showLoginModal();
+      this.showLoginModal(callback);
     }
   }
 };

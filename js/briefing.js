@@ -66,7 +66,7 @@ window.BriefingManager = class BriefingManager {
     return payload;
   }
 
-  async render(containerId) {
+  async render(containerId, { pollId = null, decisionId = null } = {}) {
     this.container = document.getElementById(containerId);
     if (!this.container) return;
     this.container.innerHTML = this.loadingMarkup();
@@ -79,7 +79,20 @@ window.BriefingManager = class BriefingManager {
       if (briefingResult.status === 'rejected') throw briefingResult.reason;
       this.data = briefingResult.value;
       this.patchState = patchResult.status === 'fulfilled' ? patchResult.value : null;
+      if (pollId) {
+        const poll = this.data.polls?.find(item => item.id === pollId);
+        if (poll) {
+          this.pollView = poll.active ? 'active' : 'closed';
+          this.pollLimit = Math.max(8, this.data.polls.filter(item => item.active === poll.active).findIndex(item => item.id === pollId) + 1);
+        }
+      }
       this.renderState();
+      const target = [...this.container.querySelectorAll('[data-poll-card], [data-briefing-decision]')]
+        .find(item => (pollId && item.dataset.pollCard === pollId) || (decisionId && item.dataset.briefingDecision === decisionId));
+      if (target && this.container.closest('.page-section.active')) {
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: 'start' });
+      }
     } catch (error) {
       this.renderError(error.message);
     } finally {
@@ -418,7 +431,7 @@ window.BriefingManager = class BriefingManager {
         <button class="btn btn-sm btn-primary" data-action="save-poll-decision" data-id="${poll.id}"><i class="fa-solid fa-gavel"></i> Qarorni saqlash</button>
       </div>` : '';
     return `
-      <article class="briefing-poll ${poll.active ? '' : 'is-closed'}">
+      <article tabindex="-1" data-poll-card="${this.escape(poll.id)}" class="briefing-poll ${poll.active ? '' : 'is-closed'}">
         <div class="briefing-poll__meta">
           <span class="briefing-status ${poll.active ? 'is-active' : 'is-closed'}"><i class="fa-solid ${poll.active ? 'fa-signal' : 'fa-lock'}"></i> ${poll.active ? 'Ochiq' : 'Yopilgan'}</span>
           <small>${deadline ? `<i class="fa-regular fa-hourglass-half"></i> ${deadline.label} · ` : ''}${total} ovoz</small>
@@ -489,9 +502,10 @@ window.BriefingManager = class BriefingManager {
       const typeLabel = decision.type === 'poll' ? 'SO‘ROVNOMA' : 'VOD';
       const typeIcon = decision.type === 'poll' ? 'fa-check-to-slot' : 'fa-film';
       return `
-      <li>
+      <li data-briefing-decision="${this.escape(decision.id)}" tabindex="-1">
         <span><i class="fa-solid ${typeIcon}"></i></span>
-        <div><small class="briefing-kicker">${typeLabel}</small><strong>${this.escape(decision.title)}</strong><p>${this.escape(decision.decision || 'Bajarildi')}</p></div>
+        <div><small class="briefing-kicker">${typeLabel}</small><strong>${this.escape(decision.title)}</strong><p>${this.escape(decision.decision || 'Bajarildi')}</p>
+        ${this.auth.isAdmin() && decision.decision && decision.decision !== 'Bajarildi' ? `<button type="button" class="evidence-link" data-action="focus-decision" data-id="${this.escape(decision.id)}">Haftalik fokusga olish</button>` : ''}</div>
       </li>`;
     }).join('') : '<li class="briefing-decision-empty">Birinchi qaror kutilmoqda.</li>';
     return `
@@ -569,6 +583,11 @@ window.BriefingManager = class BriefingManager {
       const button = event.target.closest('[data-action]');
       if (!button || button.disabled) return;
       const action = button.dataset.action;
+      if (action === 'focus-decision' && this.auth.isAdmin()) {
+        const decision = this.getDecisionLog(this.data.reviews || [], this.data.polls || []).find(row => row.id === button.dataset.id);
+        if (decision) window.EclipseApp?.openFocusFromDecision(decision);
+        return;
+      }
       if (action === 'insight-more') { this.insightLimit = (this.insightLimit || 12) + 12; this.renderState(); }
       else if (action === 'poll-active' || action === 'poll-closed' || action === 'poll-more') {
         if (action === 'poll-more') this.pollLimit = (this.pollLimit || 8) + 8;

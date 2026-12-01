@@ -305,6 +305,7 @@
                 <button type="button" class="btn btn-sm btn-secondary" data-h2h-loss="${this.escape(team.id)}" ${sample ? 'disabled' : ''} title="Mag‘lubiyat qo‘shish">+ Loss</button>
               </div>
               <div class="scout-card__manage-buttons">
+                ${!sample && window.EclipseApp?.authManager?.isAdmin() ? `<button type="button" class="btn btn-sm btn-secondary" data-publish-scout="${this.escape(team.id)}">Briefingga chiqarish</button>` : ''}
                 <button type="button" class="btn btn-sm btn-secondary" data-edit-team="${this.escape(team.id)}" title="Tahrirlash"><i class="fa-solid fa-pen-to-square"></i></button>
                 <button type="button" class="btn btn-sm btn-secondary" data-delete-team="${this.escape(team.id)}" title="O‘chirish"><i class="fa-solid fa-trash-can"></i></button>
               </div>
@@ -312,6 +313,52 @@
           </article>
         `;
       }).join('\n');
+    }
+
+    publishPreview(team, trigger) {
+      const app = window.EclipseApp;
+      if (!app?.authManager?.isAdmin() || this.isLegacySample(team)) return;
+      const dialog = document.createElement('dialog');
+      dialog.className = 'roster-profile-dialog';
+      dialog.setAttribute('aria-labelledby', 'scoutPublishTitle');
+      const bans = (team.priorityBans || []).slice(0, 6).map(item => String(item.heroName || item).slice(0, 80));
+      const matches = this.dataStore.getMatches().sort((a, b) => String(b.date).localeCompare(a.date));
+      dialog.innerHTML = `<form>
+        <h3 id="scoutPublishTitle">Briefingga chiqarish</h3>
+        <p>Jamoadoshlar tanlangan matn, banlar va match havolasini ko‘radi.</p>
+        <label>Sarlavha<input name="title" class="form-input" maxlength="140" required value="${this.escape(('Raqib rejasi · ' + team.name).slice(0, 140))}"></label>
+        <label>Kuzatuv<textarea name="summary" class="form-input" maxlength="500" rows="4" required>${this.escape(String(team.counterNotes || '').slice(0, 500))}</textarea></label>
+        ${bans.length ? `<fieldset><legend>Taklif qilingan banlar</legend>${bans.map((ban, index) => `<label><input type="checkbox" name="ban" value="${index}"> ${this.escape(ban)}</label>`).join('')}</fieldset>` : ''}
+        <label>Manba match<select name="match" class="form-select"><option value="">Tanlanmagan</option>
+          ${matches.map(match => `<option value="${this.escape(match.id)}">${this.escape(match.date)} · ${this.escape(match.sourceBattleId || match.id)}</option>`).join('')}
+        </select></label>
+        <p role="status"></p>
+        <div class="settings-actions"><button type="button" class="btn btn-secondary" data-cancel>Bekor qilish</button><button type="submit" class="btn btn-primary">Nashr qilish</button></div>
+      </form>`;
+      document.body.append(dialog);
+      dialog.addEventListener('close', () => { dialog.remove(); if (trigger.isConnected) trigger.focus(); });
+      dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+      dialog.querySelector('form').onsubmit = async event => {
+        event.preventDefault();
+        if (!app.authManager.isAdmin()) return;
+        const form = event.currentTarget;
+        const submit = form.querySelector('[type="submit"]');
+        if (submit.disabled) return;
+        submit.disabled = true;
+        const fields = new FormData(form);
+        try {
+          await app.briefingManager.request('POST', { action: 'addInsight', insight: {
+            title: fields.get('title'), summary: fields.get('summary'), matchId: fields.get('match'),
+            reasons: fields.getAll('ban').map(index => 'Taklif qilingan ban · ' + bans[Number(index)]), status: 'approved'
+          } }, true);
+          dialog.close();
+          app.navigate('briefing');
+        } catch (error) {
+          form.querySelector('[role="status"]').textContent = error.message;
+          submit.disabled = false;
+        }
+      };
+      dialog.showModal();
     }
 
     bindEvents(container) {
@@ -371,6 +418,12 @@
       // Handle card buttons (H2H, Edit, Delete)
       grid.addEventListener('click', e => {
         try {
+          const publish = e.target.closest('[data-publish-scout]');
+          if (publish) {
+            const team = this.teams.find(row => row.id === publish.dataset.publishScout);
+            if (team) this.publishPreview(team, publish);
+            return;
+          }
           const winBtn = e.target.closest('[data-h2h-win]');
           if (winBtn) {
             const id = winBtn.dataset.h2hWin;

@@ -923,7 +923,7 @@ window.MatchManager = class MatchManager {
     });
   }
 
-  renderMatchHistory(containerId, matches, players, { filtered = false } = {}) {
+  renderMatchHistory(containerId, matches, players, { filtered = false, selected = null, onSelect } = {}) {
     const container = document.getElementById(containerId);
     if (!container) return;
     const fmtDate = window.StatsEngine.formatDateFormatted;
@@ -957,8 +957,8 @@ window.MatchManager = class MatchManager {
     const typeLabels = { ranked: 'Ranked', scrim: 'Scrim', tournament: 'Turnir', casual: 'Oddiy' };
     const metric = value => value === null || value === undefined ? '—' : this.escape(value);
 
-    const compact = window.matchMedia?.('(max-width: 768px)').matches ?? window.innerWidth <= 768;
-    const cardMarkup = match => {
+    const selectedMatch = sorted.find(match => match.id === selected || match.sourceBattleId === selected) || sorted[0];
+    const cardMarkup = (match, panel = false) => {
       const rosterStats = Array.isArray(match.playerStats) ? match.playerStats : [];
       const guestStats = Array.isArray(match.guestStats) ? match.guestStats : [];
       const participants = [...rosterStats, ...guestStats];
@@ -976,7 +976,7 @@ window.MatchManager = class MatchManager {
         const player = guest ? null : players.find(item => item.id === stat.playerId);
         const name = guest ? stat.guestName || 'Guest' : player?.name || stat.playerName || 'Arxiv o‘yinchi';
         const role = guest ? 'Guest' : (stat.rolePlayed || '').replace(' Laner', '');
-        return `<tr><th scope="row">${this.escape(name)}${role ? `<small>${this.escape(role)}</small>` : ''}</th><td>${this.escape(stat.heroUsed || '—')}</td><td>${['kills', 'deaths', 'assists'].map(key => metric(stat[key])).join('/')}</td></tr>`;
+        return `<tr><th scope="row">${player && player.active !== false ? `<button type="button" class="evidence-link" data-history-profile="${this.escape(player.id)}">${this.escape(name)}</button>` : this.escape(name)}${role ? `<small>${this.escape(role)}</small>` : ''}</th><td>${this.escape(stat.heroUsed || '—')}</td><td>${['kills', 'deaths', 'assists'].map(key => metric(stat[key])).join('/')}</td></tr>`;
       }).join('');
       const substitutes = (match.substitutes || []).map(id => players.find(player => player.id === id)?.name).filter(Boolean);
       const [scopeLabel, scopeIcon] = scopeMeta[match.scope] || ['SCOPE YO‘Q', 'fa-circle-question'];
@@ -990,7 +990,7 @@ window.MatchManager = class MatchManager {
       const battleId = match.sourceBattleId;
       const score = [match.teamKills, match.enemyKills].every(Number.isInteger) ? `${match.teamKills}–${match.enemyKills}` : '';
       return `
-        <details class="match-ledger-card ${match.result === 'win' ? 'is-win' : match.result === 'loss' ? 'is-loss' : 'is-review'}"${compact ? '' : ' open'}>
+        <details class="match-ledger-card ${match.result === 'win' ? 'is-win' : match.result === 'loss' ? 'is-loss' : 'is-review'}" data-ledger-id="${this.escape(match.id)}"${panel || (selected && match.id === selectedMatch.id) ? ' open' : ''}>
           <summary class="match-ledger-card__header">
             <span class="match-ledger-card__identity">
               <span class="match-ledger-card__tags"><span class="match-tag match-tag-${this.escape(match.matchType || 'ranked')}">${this.escape(typeLabels[match.matchType] || match.matchType || 'Ranked')}</span><span class="scope-badge"><i class="fa-solid ${scopeIcon}"></i>${scopeLabel}</span></span>
@@ -1030,7 +1030,7 @@ window.MatchManager = class MatchManager {
     const grouped = [];
     const groupByKey = new Map();
     sorted.forEach(match => {
-      const key = match.sessionId || `match-${match.id || index}`;
+      const key = match.sessionId || `match-${match.id || grouped.length}`;
       if (!groupByKey.has(key)) {
         const group = { key, label: match.sessionLabel || '', items: [] };
         groupByKey.set(key, group);
@@ -1044,17 +1044,51 @@ window.MatchManager = class MatchManager {
           <i class="fa-solid fa-file-invoice"></i> Kunlik Scrim Hisoboti
         </button>
       </div>
-      <div class="match-ledger">${grouped.map(group => `
+      <div class="history-split"><div class="match-ledger">${grouped.map(group => `
       ${group.label ? `<header class="match-session-heading"><div><p class="section-eyebrow">SESSION</p><h3>${this.escape(group.label)}</h3></div><span>${group.items.length} match</span></header>` : ''}
       ${group.items.map(cardMarkup).join('')}
-    `).join('')}</div>`;
+    `).join('')}</div><aside class="history-detail" aria-label="Tanlangan match tafsilotlari">${cardMarkup(selectedMatch, true)}</aside></div>`;
 
-    container.querySelectorAll('.daily-scrim-report-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        window.EclipseShareCard?.openDailyScrimModal?.(matches, players);
+    const ledger = container.querySelector('.match-ledger');
+    const detail = container.querySelector('.history-detail');
+    const wireDetail = root => {
+      root.querySelectorAll('[data-history-profile]').forEach(button => {
+        button.onclick = () => {
+          onSelect?.(button.closest('[data-ledger-id]').dataset.ledgerId);
+          window.EclipseApp?.showPlayerProfile(button.dataset.historyProfile);
+        };
+      });
+      this.bindHistoryActions(root, matches, players);
+    };
+    detail.addEventListener('click', event => {
+      if (event.target.closest('summary')) event.preventDefault();
+    });
+    wireDetail(detail);
+    wireDetail(ledger);
+    const rows = [...ledger.querySelectorAll('[data-ledger-id]')];
+    const markSelected = id => rows.forEach(row => {
+      if (row.dataset.ledgerId === id) row.querySelector('summary').setAttribute('aria-current', 'true');
+      else row.querySelector('summary').removeAttribute('aria-current');
+    });
+    markSelected(selectedMatch.id);
+    rows.forEach(row => {
+      row.querySelector('summary').addEventListener('click', event => {
+        const match = sorted.find(item => item.id === row.dataset.ledgerId);
+        if (!match) return;
+        const desktop = window.matchMedia?.('(min-width: 900px)').matches;
+        if (desktop) event.preventDefault();
+        onSelect?.(desktop || !row.open ? match.id : null);
+        markSelected(match.id);
+        detail.innerHTML = cardMarkup(match, true);
+        wireDetail(detail);
       });
     });
+    container.querySelector('.daily-scrim-report-btn')?.addEventListener('click', () => {
+      window.EclipseShareCard?.openDailyScrimModal?.(matches, players);
+    });
+  }
 
+  bindHistoryActions(container, matches, players) {
     container.querySelectorAll('[data-copy-battle]').forEach(button => {
       button.onclick = async () => {
         try {

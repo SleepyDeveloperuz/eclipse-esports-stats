@@ -53,3 +53,25 @@ test('Weekly publish is admin-only, server-computed, revision-guarded, and visib
   assert.equal(readHistory(await repo.files()).entries.length, 0);
   const removed = await call({ method: 'PATCH', body: { ...body, action: 'unpublish_weekly' } }); assert.equal(removed.body.reports.length, 0);
 });
+
+test('captain focus links the saved Briefing decision and its official match', async () => {
+  const repo = fixture();
+  await repo.transaction(() => writeTeamFiles({
+    'eclipse_briefing.json': { content: JSON.stringify({ reviews: [{ id: 'vod', decision: 'Review the opening', matchId: 'm1' }] }) }
+  }));
+  const date = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' });
+  const body = { action: 'save_weekly_focus', date, scope: 'squad', task: 'Review the first fight', metric: 'deathsPerMinute',
+    expectedRevision: 1, expectedFocusRevision: 0, source: { decisionId: 'review_vod', matchId: 'ignored-client-id' } };
+  const call = async (req, role) => {
+    const res = response();
+    await repo.transaction(() => progressRequest(req, res, { role }));
+    return res;
+  };
+  const save = { method: 'PATCH', body };
+  assert.equal((await call(save, 'viewer')).statusCode, 403);
+  assert.equal((await call({ ...save, body: { ...body, source: { decisionId: 'missing' } } }, 'admin')).statusCode, 400);
+  assert.equal((await call(save, 'admin')).statusCode, 200);
+  const visible = await call({ method: 'GET', query: { feature: 'weekly' } }, 'viewer');
+  assert.deepEqual(visible.body.focuses[0].source, { decisionId: 'review_vod', matchId: 'm1' });
+  assert.equal(visible.body.focuses[0].task, body.task);
+});

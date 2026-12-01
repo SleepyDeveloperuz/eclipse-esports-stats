@@ -19,7 +19,10 @@ test('roster saves captain, secondary lane and hero pool without granting admin 
   try {
     const manager = new w.PlayerManager(db, {}); manager.renderPlayersList = () => {};
     manager.showEditModal('p1'); const form = w.document.querySelector('#rosterProfileDialog form');
-    form.elements.pool_comfort.value = 'Miya'; form.elements.secondaryRole.value = 'Gold Laner'; form.elements.captain.checked = true;
+    const search = form.querySelector('[data-roster-hero-search]');
+    search.value = 'Miy'; search.dispatchEvent(new w.Event('input'));
+    assert.equal(form.querySelector('[data-roster-hero]').value, '1');
+    form.querySelector('[data-roster-add-hero]').click(); form.elements.secondaryRole.value = 'Gold Laner'; form.elements.captain.checked = true;
     await form.onsubmit({ preventDefault() {}, currentTarget: form });
     assert.equal(db.getPlayers()[0].heroPool[0].heroId, 1);
     assert.equal(db.getPlayers()[0].secondaryRole, 'Gold Laner');
@@ -187,7 +190,7 @@ test('history filters use the latest matches and roster after foreground refresh
     // Load the app object without starting its unrelated network/bootstrap flow.
     w.eval(readFileSync(new URL('../js/app.js', import.meta.url), 'utf8').replace(/\ndocument\.addEventListener\('DOMContentLoaded',[\s\S]*$/, ''));
     w.scrollTo = () => {};
-    w.document.body.insertAdjacentHTML('beforeend', '<section id="page-match-history" class="page-section"><div id="matchHistoryContainer"></div><div id="matchFilterBar"><button class="filter-chip" data-filter="all">All</button><button class="filter-chip" data-filter="scrim">Scrim</button></div></section>');
+    w.document.body.insertAdjacentHTML('beforeend', '<section id="page-match-history" class="page-section"><div id="matchHistoryContainer"></div><div id="matchFilterBar"><select data-history-filter="type"><option value="all">All</option><option value="scrim">Scrim</option></select><input id="matchQuickSearch"></div></section>');
     db.saveMatches([matchFixture('old-match')]);
     const app = w.EclipseApp;
     const renders = [];
@@ -201,10 +204,11 @@ test('history filters use the latest matches and roster after foreground refresh
       } } });
     app.navigate('match-history');
     await app.refreshForeground();
-    w.document.querySelector('[data-filter="scrim"]').click();
+    const filter = w.document.querySelector('[data-history-filter="type"]');
+    filter.value = 'scrim'; filter.dispatchEvent(new w.Event('change'));
     assert.deepEqual([...renders.at(-1).matches].map(match => match.id), ['new-match']);
     assert.equal(renders.at(-1).players[0].name, 'Updated roster name');
-    w.document.querySelector('[data-filter="all"]').click();
+    filter.value = 'all'; filter.dispatchEvent(new w.Event('change'));
     assert.deepEqual([...renders.at(-1).matches].map(match => match.id), ['new-match']);
   } finally { w.close(); }
 });
@@ -221,7 +225,7 @@ test('mobile history opens an inline scoreboard and keeps BattleID stable throug
     const app = w.EclipseApp;
     Object.assign(app, { dataStore: db, authManager: auth, currentAnalyticsMode: 'squad', matchManager: new w.MatchManager(db, heroDb) });
     app.renderFilteredHistory();
-    const records = Array.from(w.document.querySelectorAll('.match-ledger-card'));
+    const records = Array.from(w.document.querySelectorAll('.match-ledger .match-ledger-card'));
     assert.equal(records.length, 2);
     assert.equal(records[0].open, false);
     assert.match(records[0].querySelector('summary').textContent, /35–27/);
@@ -235,7 +239,7 @@ test('mobile history opens an inline scoreboard and keeps BattleID stable throug
     assert.deepEqual(copied, [battleId]);
     w.document.querySelector('#matchQuickSearch').value = battleId;
     app.renderFilteredHistory();
-    assert.equal(w.document.querySelectorAll('.match-ledger-card').length, 1);
+    assert.equal(w.document.querySelectorAll('.match-ledger .match-ledger-card').length, 1);
     assert.equal(w.document.querySelector('.match-ledger-card code').textContent, battleId);
   } finally { w.close(); }
 });

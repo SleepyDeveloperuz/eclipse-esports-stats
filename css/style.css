@@ -6983,3 +6983,35 @@ kbd {
     font-size: .56rem;
   }
 }
+
+/* History and captain settings */
+#matchFilterBar label, .settings-file { display: grid; gap: .4rem; }
+#matchFilterBar { align-items: end; }
+.history-custom-dates, .settings-actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+.history-custom-dates[hidden], #historyPlayerFilter[hidden] { display: none; }
+.history-split, .settings-sections { display: grid; gap: 1rem; }
+.history-detail { display: none; min-width: 0; }
+.history-split > .match-ledger { min-width: 0; }
+.history-detail .match-ledger-card__body { grid-template-columns: minmax(0, 1fr); }
+.settings-sections > section { display: grid; align-content: start; gap: .8rem; min-width: 0; }
+.settings-sections > section h3 { margin: 0; }
+.settings-diff { width: 100%; table-layout: fixed; border-collapse: collapse; margin-block: .65rem; }
+.settings-diff :is(th, td) { padding: .5rem; border-bottom: 1px solid var(--border-light); text-align: start; overflow-wrap: anywhere; }
+.dashboard-review { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }
+[data-poll-card], [data-briefing-decision] { scroll-margin-top: 6rem; }
+@media (min-width: 900px) {
+  .history-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); align-items: start; }
+  .history-detail { display: block; position: sticky; top: 5rem; }
+  .history-split > .match-ledger .match-ledger-card > :not(summary) { display: none; }
+  .history-split summary[aria-current="true"] { box-shadow: inset 3px 0 var(--primary); }
+  .history-detail summary { pointer-events: none; }
+  .history-split .match-ledger-card__header { padding: .75rem; }
+  .settings-sections { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.roster-pool-edit-row { display: flex; align-items: end; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem; }
+.roster-pool-edit-row label { flex: 1 1 8rem; }
+.roster-pool-assign { min-width: 0; }
+.draft-team-experience { margin-block: .5rem; }
+.draft-team-experience summary { cursor: pointer; }
+.draft-team-experience ul { padding-inline-start: 1rem; }
+.history-detail { max-height: calc(100dvh - 6rem); overflow: auto; }

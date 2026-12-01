@@ -1,6 +1,6 @@
 # Eclipse Esports — Deployment & Infrastructure Guide
 
-Current release: **v2.45.0 — Match saqlash va Telegram qoralamalari**
+Current release: **v2.46.0 — Match tekshiruvi va jamoa tahlili**
 
 ---
 

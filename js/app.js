@@ -8,7 +8,6 @@ window.EclipseApp = {
   submissionManager: null,
   mlbbData: null,
   currentPeriod: 'week',
-  currentTrendPeriod: 'week',
   currentAnalyticsMode: 'team5',
   selectedWeekDate: window.EclipseDateUtils?.today?.() || new Date().toLocaleDateString('en-CA'),
 
@@ -31,7 +30,6 @@ window.EclipseApp = {
     this.bindMobileNav();
     this.bindAnalyticsScopeToggle();
     this.bindStatsTabs();
-    this.bindDashboardTrendTabs();
     this.bindSettings();
     this.bindKeyboardShortcuts();
     this.bindQolControls();
@@ -45,8 +43,11 @@ window.EclipseApp = {
     if (!hasViewerAccess) return;
     document.documentElement.classList.remove('access-locked');
     document.getElementById('accessBootstrap')?.setAttribute('hidden', '');
-    const submissionId = new URL(window.location.href).searchParams.get('submission');
-    this.navigate(submissionId === null ? 'dashboard' : 'submissions', { submissionId });
+    this.openLocation();
+    if (!this.boundLocation) {
+      window.addEventListener('popstate', () => this.openLocation());
+      this.boundLocation = true;
+    }
     this.bindForegroundRefresh();
 
     // Background cloud sync down if configured
@@ -102,7 +103,6 @@ window.EclipseApp = {
     if (page === 'page-dashboard') this.renderDashboard(matches, this.dataStore.getActivePlayers());
     else if (page === 'page-statistics') {
       this.renderStatistics(this.currentPeriod, document.getElementById('statsDateFrom')?.value, document.getElementById('statsDateTo')?.value);
-      this.renderAnalyticsArchive(matches, this.dataStore.getPlayers());
     } else {
       this.renderFilteredHistory();
     }
@@ -275,43 +275,6 @@ window.EclipseApp = {
     }, { passive: true });
   },
 
-  bindDashboardTrendTabs() {
-    const tabsContainer = document.getElementById('dashTrendTabs');
-    const trendPanel = document.getElementById('dashTrendsContent');
-    if (tabsContainer) {
-      const tabs = [...tabsContainer.querySelectorAll('[data-period]')];
-      const activateTab = btn => {
-        tabs.forEach(b => {
-          b.classList.remove('active');
-          b.setAttribute('aria-selected', 'false');
-          b.tabIndex = -1;
-        });
-        btn.classList.add('active');
-        btn.setAttribute('aria-selected', 'true');
-        btn.tabIndex = 0;
-        if (trendPanel && btn.id) trendPanel.setAttribute('aria-labelledby', btn.id);
-        const period = btn.getAttribute('data-period');
-        this.currentTrendPeriod = period;
-        this.renderDashboardTrends(period);
-      };
-
-      tabs.forEach((btn, index) => {
-        btn.tabIndex = btn.getAttribute('aria-selected') === 'true' ? 0 : -1;
-        btn.addEventListener('click', () => {
-          activateTab(btn);
-        });
-        btn.addEventListener('keydown', event => {
-          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-          event.preventDefault();
-          const direction = event.key === 'ArrowRight' ? 1 : -1;
-          const nextTab = tabs[(index + direction + tabs.length) % tabs.length];
-          nextTab.focus();
-          activateTab(nextTab);
-        });
-      });
-    }
-  },
-
   bindAnalyticsScopeToggle() {
     this.updateAnalyticsScopeControl();
     for (const id of ['analyticsScopeToggle', 'teamContextToggle']) {
@@ -325,6 +288,7 @@ window.EclipseApp = {
       if (id === 'teamContextToggle') {
         const page = document.querySelector('.page-section.active')?.id.replace('page-', '');
         if (page === 'player-profile' && this.currentProfileId) this.showPlayerProfile(this.currentProfileId);
+        else if (page === 'match-history') { this.writeHistoryLocation(); this.renderFilteredHistory(); }
         else if (page) this.navigate(page);
         return;
       }
@@ -336,7 +300,6 @@ window.EclipseApp = {
       } else {
         this.renderStatistics(this.currentPeriod === 'custom' ? 'all' : this.currentPeriod);
       }
-      this.renderAnalyticsArchive(this.dataStore.getMatches(), this.dataStore.getAllPlayers?.() || this.dataStore.getPlayers());
       requestAnimationFrame(() => this.refreshMotion(document.getElementById('page-statistics') || document));
     });
     }
@@ -525,30 +488,57 @@ window.EclipseApp = {
       });
     }
 
-    if (importBtn && importFile) {
-      importBtn.addEventListener('click', () => {
-        const file = importFile.files[0];
-        if (!file) {
-          window.showToast('Avval JSON zaxira faylini tanlang.', 'warning');
+    const cancelImport = document.getElementById('cancelImportBtn');
+    const preview = document.getElementById('restorePreview');
+    let restoreFile = null;
+    let restoreGeneration = 0;
+    const resetPreview = () => {
+      restoreGeneration++;
+      restoreFile = null;
+      importFile.value = '';
+      preview.textContent = '';
+      importBtn.disabled = cancelImport.disabled = true;
+    };
+    importFile?.addEventListener('change', async () => {
+      const file = importFile.files[0];
+      const generation = ++restoreGeneration;
+      restoreFile = null;
+      preview.textContent = file ? 'Fayl tekshirilmoqda…' : '';
+      importBtn.disabled = true;
+      cancelImport.disabled = !file;
+      if (!file) return;
+      try {
+        const raw = await file.text();
+        const data = JSON.parse(raw);
+        if (generation !== restoreGeneration) return;
+        if (data?.format === 'eclipse-team-backup-v1') {
+          preview.textContent = 'To‘liq jamoa zaxirasi. Serverda scripts/team-restore.mjs orqali avval o‘zgarishlar ko‘riladi, keyin tiklanadi. Yo‘riqnoma BACKUP-MAC.md faylida.';
           return;
         }
-        const reader = new FileReader();
-        reader.onload = (e) => {
-          const success = this.dataStore.importData(e.target.result);
-          if (success) {
-            // DataStore imports the catalog into storage; rebuild the live
-            // database so OCR and the Heroes page use the imported snapshot.
-            this.rebuildHeroDatabase();
-            this.cloudSync?.syncUp?.();
-            window.showToast('Zaxira nusxa tiklandi.', 'success');
-            this.navigate('dashboard');
-          } else {
-            window.showToast(this.dataStore.lastImportError || 'Zaxira faylini o‘qib bo‘lmadi.', 'error');
-          }
-        };
-        reader.readAsText(file);
-      });
-    }
+        if (!Array.isArray(data?.matches) || !Array.isArray(data?.players) || data.format || data.state) throw new Error();
+        const date = typeof data.exportedAt === 'string' && Number.isFinite(Date.parse(data.exportedAt))
+          ? new Date(data.exportedAt).toLocaleString('uz-UZ') : 'sana ko‘rsatilmagan';
+        preview.textContent = `Statistika JSON · ${date} · ${data.matches.length} match · ${data.players.length} o‘yinchi. Tasdiqlasangiz, shu brauzerdagi statistika almashtiriladi va o‘zgarishlar serverga sinxronlanadi.`;
+        restoreFile = raw;
+        importBtn.disabled = false;
+      } catch {
+        if (generation === restoreGeneration) preview.textContent = 'Statistika JSON faylini o‘qib bo‘lmadi.';
+      }
+    });
+    cancelImport?.addEventListener('click', resetPreview);
+    importBtn?.addEventListener('click', () => {
+      if (!restoreFile || !this.authManager.isAdmin()) return;
+      if (!this.dataStore.importData(restoreFile)) {
+        preview.textContent = this.dataStore.lastImportError || 'Zaxira faylini tiklab bo‘lmadi.';
+        return;
+      }
+      resetPreview();
+      this.rebuildHeroDatabase();
+      void this.cloudSync?.syncUp?.();
+      window.showToast('Statistika tiklandi. Sinxronlash holati yuqorida chiqadi.', 'success');
+    });
+    document.getElementById('settingsThemeBtn')?.addEventListener('click', () => window.eclipseTheme?.openModal());
+    document.getElementById('settingsWidgetsBtn')?.addEventListener('click', () => document.getElementById('customizeWidgetsBtn')?.click());
 
     if (clearBtn) {
       clearBtn.addEventListener('click', () => {
@@ -556,7 +546,7 @@ window.EclipseApp = {
           this.authManager.showLoginModal();
           return;
         }
-        if (confirm('Barcha jamoa ma’lumotlarini o‘chirishni xohlaysizmi? Bu amalni ortga qaytarib bo‘lmaydi.')) {
+        if (confirm('Shu brauzerdagi statistika va yuborilmagan sinxronlash o‘zgarishlari tozalansinmi?')) {
           if (confirm('Yana bir bor tasdiqlang: matchlar, roster va custom herolar o‘chirilsinmi?')) {
             this.dataStore.clearAll();
             window.showToast('Mahalliy ma’lumotlar tozalandi.', 'warning');
@@ -881,9 +871,30 @@ window.EclipseApp = {
 
   RELEASES: [
     {
+      "version": "v2.46.0",
+      "date": "2026-12-01",
+      "badge": "Hozirgi versiya",
+      "title": "Match tekshiruvi va jamoa tahlili",
+      "sections": [
+        {
+          "title": "Matchlar va jamoa",
+          "icon": "fa-clipboard-check",
+          "badge": "Yangilanishlar",
+          "items": [
+            "Bosh sahifadan tekshiruv kutayotgan qoralamaga o‘tish mumkin. Telegram’dagi «Holatini ko‘rish» tugmasi o‘sha qoralama bo‘yicha kapitanning qarorini yoki tekshiruv kutilayotganini ko‘rsatadi.",
+            "Batch sahifasi shu brauzer varag‘ida yangilanganda juftlangan rasmlarning qoralamalari, tuzatishlar va yuborish holati tiklanadi.",
+            "Matchlar tarixida sana, natija va tur filtrlarini birga ishlatish mumkin. O‘yinchi profilidan qaytilganda avvalgi tanlov saqlanadi.",
+            "Qidiruv BattleID va o‘yinchining eski niki orqali ham ishlaydi. Kapitan roster profilida hero toifalarini belgilashi mumkin.",
+            "Briefing qarorini haftalik fokusga o‘tkazish, Scouting tahlilini jamoaga ulashish va Meta Lab’da rosterning hero natijalarini ko‘rish mumkin.",
+            "Sozlamalarda zaxira nusxa tarkibini importdan oldin ko‘rish va sinxronlashda farqlangan qiymatlarni solishtirish mumkin."
+          ]
+        }
+      ]
+    },
+    {
       "version": "v2.45.0",
       "date": "2026-11-30",
-      "badge": "Hozirgi versiya",
+      "badge": "Oldingi versiya",
       "title": "Match saqlash va Telegram qoralamalari",
       "sections": [
         {
@@ -1334,11 +1345,22 @@ window.EclipseApp = {
     return this.mobileMatchEntry;
   },
 
-  navigate(pageId, { submissionId = null } = {}) {
+  openLocation() {
+    const params = new URL(location.href).searchParams;
+    const submissionId = params.get('submission');
+    const page = params.get('page');
+    this.navigate(submissionId !== null ? 'submissions' : page || 'dashboard', {
+      submissionId, playerId: params.get('player'), pollId: params.get('poll'), decisionId: params.get('decision'),
+      fromLocation: true
+    });
+  },
+
+  navigate(pageId, { submissionId = null, playerId = null, pollId = null, decisionId = null, fromLocation = false } = {}) {
     if (document.documentElement.dataset.viewerAccess === 'locked') return;
     // The old hand-maintained hero page is retired; Hero Dossier now lives
     // inside the canonical, automatically synced Meta Lab.
     if (pageId === 'heroes') pageId = 'meta-lab';
+    if (pageId !== 'review-queue' && !document.getElementById(`page-${pageId}`)) pageId = 'dashboard';
 
     if (window._eclipseUnsavedMatch && pageId !== 'add-match') {
       if (!confirm('Match formasida saqlanmagan o‘zgarishlar bor. Sahifadan chiqishni xohlaysizmi?')) {
@@ -1348,19 +1370,32 @@ window.EclipseApp = {
     }
 
     // Protect data-management routes for Admin only.
-    if ((pageId === 'add-match' || pageId === 'settings') && !this.authManager.isAdmin()) {
+    if (['add-match', 'settings', 'review-queue'].includes(pageId) && !this.authManager.isAdmin()) {
       this.authManager.protectAction(() => {
-        this.navigate(pageId);
+        this.navigate(pageId, { submissionId, playerId, pollId, decisionId, fromLocation });
       });
       return;
     }
 
-    const url = new URL(window.location.href);
-    if (submissionId === null && url.searchParams.has('submission')) {
-      url.searchParams.delete('submission');
-      window.history.replaceState(window.history.state, '', url);
+    const url = new URL(location.href);
+    const wasHistory = document.getElementById('page-match-history')?.classList.contains('active');
+    if (!fromLocation && wasHistory && pageId !== 'match-history') {
+      history.replaceState({ ...history.state, historyScroll: window.scrollY }, '', url);
     }
-
+    if (!fromLocation) {
+      if (pageId !== 'match-history') {
+        for (const key of ['result', 'type', 'period', 'from', 'to', 'q', 'participant', 'match', 'scope', 'evidence', 'heroId']) url.searchParams.delete(key);
+      }
+      for (const [key, value] of Object.entries({ page: pageId === 'dashboard' ? null : pageId, submission: submissionId,
+        player: playerId, poll: pollId, decision: decisionId })) {
+        if (value === null) url.searchParams.delete(key);
+        else url.searchParams.set(key, value);
+      }
+      if (url.href !== location.href) history.pushState(pageId === 'player-profile' && wasHistory ? { profileFromHistory: true } : null, '', url);
+    }
+    this.currentRoute = pageId;
+    if (this.submissionManager) this.submissionManager.queueOnly = pageId === 'review-queue';
+    if (pageId === 'player-profile') this.currentProfileId = playerId;
     if (pageId !== 'batch' && this.batchManager?.busy) this.batchManager.stop();
     clearTimeout(this.historySearchTimer);
     document.querySelectorAll('.page-section').forEach(el => {
@@ -1383,7 +1418,8 @@ window.EclipseApp = {
       'dashboard': 'Bosh sahifa',
       'add-match': 'Qo‘lda kiritish (Admin)',
       'match-history': 'Matchlar',
-      'submissions': 'Match kiritish (Hub)',
+      'submissions': 'Match qo‘shish',
+      'review-queue': 'Tekshiruv navbati',
       'players': 'Jamoa',
       'player-profile': 'O‘yinchi profili',
       'statistics': 'Tahlil',
@@ -1396,7 +1432,7 @@ window.EclipseApp = {
     };
     if (pageTitleEl) pageTitleEl.textContent = titles[pageId] || 'Eclipse Esports';
 
-    const target = document.getElementById(`page-${pageId}`);
+    const target = document.getElementById(`page-${pageId === 'review-queue' ? 'submissions' : pageId}`);
     const contextBar = document.getElementById('teamContextBar');
     if (contextBar) contextBar.hidden = !['players', 'player-profile', 'match-history'].includes(pageId);
     this.updateAnalyticsScopeControl();
@@ -1408,7 +1444,6 @@ window.EclipseApp = {
 
     const matches = this.dataStore.getMatches();
     const players = this.dataStore.getActivePlayers?.() || this.dataStore.getPlayers();
-    const allPlayers = this.dataStore.getAllPlayers?.() || this.dataStore.getPlayers();
 
     let renderTask;
     switch (pageId) {
@@ -1428,9 +1463,13 @@ window.EclipseApp = {
         this.editingMatchId = null;
         break;
       case 'match-history':
+        if (fromLocation) this.readHistoryLocation();
+        else this.writeHistoryLocation();
         this.bindHistoryFilters();
         this.renderFilteredHistory();
+        if (fromLocation && history.state?.historyScroll) requestAnimationFrame(() => window.scrollTo(0, history.state.historyScroll));
         break;
+      case 'review-queue':
       case 'submissions':
         renderTask = this.submissionManager.render('submissionContainer', null, submissionId);
         break;
@@ -1438,13 +1477,15 @@ window.EclipseApp = {
         this.playerManager.renderAddPlayerForm('addPlayerContainer');
         this.playerManager.renderPlayersList('playersListContainer');
         break;
+      case 'player-profile':
+        this.playerManager.renderPlayerProfile('playerProfileContainer', playerId, this.getAnalyticsMatches(matches));
+        break;
       case 'statistics':
         this.updateAnalyticsScopeControl();
         this.renderStatistics(this.currentPeriod, document.getElementById('statsDateFrom')?.value, document.getElementById('statsDateTo')?.value);
-        this.renderAnalyticsArchive(matches, allPlayers);
         break;
       case 'briefing':
-        this.briefingManager.render('briefingContainer');
+        this.briefingManager.render('briefingContainer', { pollId, decisionId });
         break;
       case 'scouting':
         this.scoutingManager ||= new window.ScoutingManager(this.dataStore);
@@ -1464,9 +1505,7 @@ window.EclipseApp = {
   },
 
   showPlayerProfile(playerId) {
-    this.currentProfileId = playerId;
-    this.navigate('player-profile');
-    this.playerManager.renderPlayerProfile('playerProfileContainer', playerId, this.getAnalyticsMatches(this.dataStore.getMatches()));
+    this.navigate('player-profile', { playerId });
   },
 
   // =====================================================================
@@ -1487,51 +1526,123 @@ window.EclipseApp = {
       || (this.authManager?.isAdmin() && !['team5', 'squad', 'individual'].includes(match.scope)));
   },
 
+  openFocusFromDecision(decision) {
+    if (!this.authManager.isAdmin()) return;
+    this.progressHub ||= new window.ProgressHub(this);
+    this.progressHub.prepareFocus(decision);
+    this.navigate('progress');
+  },
+
+  openHistoryMatch(matchId) {
+    const match = this.dataStore.getMatches().find(item => item.id === matchId);
+    if (!match) return;
+    this.openHistoryWith({ match: match.id, scope: match.scope === 'team5' ? 'team5' : 'squad' });
+  },
+
+  openHistoryWith(filters) {
+    const url = new URL(location.href);
+    for (const key of ['submission', 'player', 'poll', 'decision', 'result', 'type', 'period', 'from', 'to', 'q', 'participant', 'match', 'scope', 'evidence', 'heroId']) url.searchParams.delete(key);
+    url.searchParams.set('page', 'match-history');
+    Object.entries(filters).forEach(([key, value]) => { if (value) url.searchParams.set(key, value); });
+    history.pushState(null, '', url);
+    this.openLocation();
+  },
+
+  readHistoryLocation() {
+    const params = new URL(location.href).searchParams;
+    const bar = document.getElementById('matchFilterBar');
+    bar?.querySelectorAll('[data-history-filter]').forEach(input => {
+      const key = input.dataset.historyFilter;
+      const value = params.get(key === 'player' ? 'participant' : key) || (input.tagName === 'SELECT' ? 'all' : '');
+      input.value = value;
+      if (input.tagName === 'SELECT' && !input.value) input.value = 'all';
+    });
+    const search = bar?.querySelector('#matchQuickSearch');
+    if (search) search.value = params.get('q') || '';
+    this.selectedHistoryMatch = params.get('match');
+    const scope = params.get('scope');
+    if (scope === 'team5' || scope === 'squad') this.currentAnalyticsMode = scope;
+    this.updateAnalyticsScopeControl();
+  },
+
+  writeHistoryLocation() {
+    const url = new URL(location.href);
+    const set = (key, value) => {
+      if (value && value !== 'all') url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    };
+    document.querySelectorAll('[data-history-filter]').forEach(input =>
+      set(input.dataset.historyFilter === 'player' ? 'participant' : input.dataset.historyFilter, input.value));
+    set('q', document.getElementById('matchQuickSearch')?.value);
+    set('match', this.selectedHistoryMatch);
+    set('scope', this.currentAnalyticsMode);
+    history.replaceState(history.state, '', url);
+  },
+
   renderFilteredHistory() {
     clearTimeout(this.historySearchTimer);
-    const filter = document.querySelector('#matchFilterBar .filter-chip.active')?.dataset.filter || 'all';
+    const filters = Object.fromEntries([...document.querySelectorAll('[data-history-filter]')].map(input => [input.dataset.historyFilter, input.value]));
+    if (/^(7|30|90)$/.test(filters.period)) {
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' });
+      const date = new Date(`${today}T12:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - Number(filters.period) + 1);
+      filters.from = date.toISOString().slice(0, 10);
+      filters.to = today;
+    } else if (filters.period !== 'custom') {
+      filters.from = filters.to = '';
+    }
+    const custom = document.querySelector('.history-custom-dates');
+    if (custom) custom.hidden = filters.period !== 'custom';
     const query = document.getElementById('matchQuickSearch')?.value || '';
-    const matches = this.filterHistoryMatches(this.getHistoryMatches(this.dataStore.getMatches()), filter, query);
+    const params = new URL(location.href).searchParams;
+    const evidence = params.get('evidence');
+    const heroId = params.get('heroId');
+    const source = this.dataStore.getMatches();
+    const candidates = evidence ? this.getAnalyticsMatches(source) : this.getHistoryMatches(source);
+    const resolve = row => this.heroDb?.resolve?.(row);
+    const matches = this.filterHistoryMatches(candidates, filters.result, query)
+      .filter(match => (filters.type === 'all' || !filters.type || (match.matchType || match.type) === filters.type)
+        && (!filters.from || match.date >= filters.from) && (!filters.to || match.date <= filters.to)
+        && (evidence !== 'wr' || ['win', 'loss'].includes(match.result))
+        && (!(filters.player || heroId) || match.playerStats?.some(row => (!filters.player || row.playerId === filters.player)
+          && (!heroId || String(row.heroId || resolve(row)?.id) === heroId))));
     const players = this.dataStore.getAllPlayers?.() || this.dataStore.getPlayers();
-    this.matchManager.renderMatchHistory('matchHistoryContainer', matches, players, { filtered: filter !== 'all' || Boolean(query.trim()) });
+    const playerFilter = document.getElementById('historyPlayerFilter');
+    if (playerFilter) {
+      playerFilter.hidden = !filters.player;
+      playerFilter.textContent = `${players.find(player => player.id === filters.player)?.name || 'O‘yinchi'} ×`;
+    }
+    this.matchManager.renderMatchHistory('matchHistoryContainer', matches, players, {
+      filtered: Boolean(query.trim() || Object.values(filters).some(value => value && value !== 'all')),
+      selected: this.selectedHistoryMatch,
+      onSelect: id => { this.selectedHistoryMatch = id; this.writeHistoryLocation(); }
+    });
   },
 
   bindHistoryFilters() {
     const bar = document.getElementById('matchFilterBar');
-    if (!bar) return;
-    const chips = [...bar.querySelectorAll('.filter-chip')];
-    if (!chips.some(chip => chip.classList.contains('active'))) {
-      chips.find(chip => chip.dataset.filter === 'all')?.classList.add('active');
-    }
-    chips.forEach(chip => {
-      chip.setAttribute('aria-pressed', String(chip.classList.contains('active')));
-      chip.onclick = () => {
-        chips.forEach(item => {
-          item.classList.toggle('active', item === chip);
-          item.setAttribute('aria-pressed', String(item === chip));
-        });
-        this.renderFilteredHistory();
-      };
-    });
     const input = document.getElementById('matchQuickSearch');
-    if (!input || input.dataset.bound) return;
+    if (!bar || !input || input.dataset.bound) return;
     input.dataset.bound = 'true';
-    const schedule = () => {
-      clearTimeout(this.historySearchTimer);
-      this.historySearchTimer = setTimeout(() => {
-        if (document.querySelector('.page-section.active')?.id === 'page-match-history') this.renderFilteredHistory();
-      }, 150);
-    };
+    const apply = () => { this.selectedHistoryMatch = null; this.writeHistoryLocation(); this.renderFilteredHistory(); };
+    bar.querySelectorAll('[data-history-filter]').forEach(control => control.addEventListener('change', apply));
+    document.getElementById('historyPlayerFilter')?.addEventListener('click', () => {
+      bar.querySelector('[data-history-filter="player"]').value = '';
+      apply();
+    });
     let composing = false;
     input.addEventListener('compositionstart', () => { composing = true; clearTimeout(this.historySearchTimer); });
-    input.addEventListener('compositionend', () => { composing = false; schedule(); });
     input.addEventListener('input', event => {
-      if (!composing && !event.isComposing) schedule();
+      if (composing || event.isComposing) return;
+      clearTimeout(this.historySearchTimer);
+      this.historySearchTimer = setTimeout(apply, 150);
     });
-    input.addEventListener('search', () => { if (!composing) this.renderFilteredHistory(); });
-    input.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && !composing && !event.isComposing) this.renderFilteredHistory();
+    input.addEventListener('compositionend', () => {
+      composing = false;
+      this.historySearchTimer = setTimeout(apply, 150);
     });
+    input.addEventListener('keydown', event => { if (event.key === 'Enter' && !composing && !event.isComposing) apply(); });
+    input.addEventListener('search', apply);
   },
 
   filterHistoryMatches(matches = [], filterType = 'all', query = '') {
@@ -1734,6 +1845,7 @@ window.EclipseApp = {
     const durationHtml = window.StatsEngine.renderDurationAnalyticsHtml(durationBreakdown);
 
     container.innerHTML = `
+      ${this.authManager.isAdmin() ? '<div data-dashboard-queue hidden></div>' : ''}
       <div id="widget-command" class="dashboard-widget">
         <section class="command-grid command-grid--base" aria-label="Jamoa signali">
           <article class="command-module command-focus is-loading"><p class="command-kicker">JORIY FOKUS</p><div class="command-inline-loader"><i></i><span>Briefing olinmoqda</span></div></article>
@@ -1760,9 +1872,25 @@ window.EclipseApp = {
       this.matchManager.renderMatchDetailModal(event.currentTarget.dataset.matchId, this.dataStore.getAllPlayers?.() || this.dataStore.getPlayers());
     });
     this.renderDashboardBriefing(container);
+    this.renderDashboardQueue(container);
     window.EclipseCoach?.render(container.querySelector('[data-dashboard-coach]'), this, { compact: true });
     this.playerManager.renderRosterPairs('dashboardConstellationContainer', matches);
     this._applyWidgetVisibility?.();
+  },
+
+  async renderDashboardQueue(container) {
+    const slot = container.querySelector('[data-dashboard-queue]');
+    if (!slot) return;
+    try {
+      const data = await this.submissionManager.request('GET', null, null, { quiet: true });
+      if (!slot.isConnected || !this.authManager.isAdmin()) return;
+      this.submissionManager.updatePendingBadge(data.counts);
+      const first = data.submissions?.find(item => item.status === 'pending');
+      if (!first) return;
+      slot.hidden = false;
+      slot.innerHTML = `<section class="card dashboard-review"><div><h3>Tekshiruv navbati</h3><p>${Number(data.counts?.pending) || 1} ta qoralama kutilmoqda</p></div><button class="btn btn-primary" type="button">Keyingisini tekshirish</button></section>`;
+      slot.querySelector('button').onclick = () => this.navigate('submissions', { submissionId: first.id });
+    } catch { /* The review page offers a retry when the service is unavailable. */ }
   },
 
   async renderDashboardBriefing(container) {
@@ -1805,9 +1933,9 @@ window.EclipseApp = {
         ${nextReview ? `<div class="command-next__item"><span><i class="fa-solid fa-film"></i></span><div><strong>${this.escapeHtml(nextReview.title)}</strong><p>${this.escapeHtml(nextReview.reason || 'Ko‘rib chiqish uchun qoldirilgan VOD.')}</p></div></div>` : ''}
         ${nextPoll ? `<div class="command-next__item"><span><i class="fa-solid fa-check-to-slot"></i></span><div><strong>${this.escapeHtml(nextPoll.question)}</strong><p>${Number(nextPoll.totalVotes) || 0} ovoz · ovoz berish ochiq</p></div></div>` : ''}
         ${!nextReview && !nextPoll ? '<div class="command-module-empty"><i class="fa-solid fa-circle-check"></i><p>Ochiq VOD yoki so‘rovnoma yo‘q.</p></div>' : ''}
-        <button type="button" class="command-link" data-command="briefing">${nextPoll ? 'Ovoz berish' : 'Briefingni ochish'} <span aria-hidden="true">↗</span></button>`;
+        <button type="button" class="command-link" data-command="briefing" data-poll-id="${this.escapeHtml(nextPoll?.id || '')}">${nextPoll ? 'Ovoz berish' : 'Briefingni ochish'} <span aria-hidden="true">↗</span></button>`;
 
-      container.querySelectorAll('[data-command="briefing"]').forEach(button => button.addEventListener('click', () => this.navigate('briefing')));
+      container.querySelectorAll('[data-command="briefing"]').forEach(button => button.addEventListener('click', () => this.navigate('briefing', { pollId: button.dataset.pollId || null })));
       container.querySelectorAll('[data-command="open-match"]').forEach(button => button.addEventListener('click', event => {
         this.matchManager.renderMatchDetailModal(event.currentTarget.dataset.matchId, this.dataStore.getAllPlayers?.() || this.dataStore.getPlayers());
       }));
@@ -1851,7 +1979,7 @@ window.EclipseApp = {
     container.innerHTML = `
       <header class="analytics-scope-comparison__header">
         <div>
-          <p class="section-eyebrow">MODE COMPARISON / ALL TIME</p>
+          <p class="section-eyebrow">TARKIB TAQQOSLASHI</p>
           <h3>${comparison.comparable ? 'Kontekst bo‘yicha tenglashtirilgan signal' : 'Taqqoslashga hali erta'}</h3>
           <p>Team 5 va Practice Lite natijalari yonma-yon, lekin kuchlilik hukmisiz ko‘rsatiladi.</p>
         </div>
@@ -1875,8 +2003,8 @@ window.EclipseApp = {
       <p class="analytics-scope-comparison__note"><i class="fa-solid fa-triangle-exclamation"></i><span>${note}</span></p>`;
   },
 
-  renderAnalyticsArchive(matches, players) {
-    const scopedMatches = this.getAnalyticsMatches(matches);
+  renderAnalyticsArchive(matches, players, periodMatches = matches) {
+    const scopedMatches = this.getAnalyticsMatches(periodMatches);
     const isSquadMode = this.currentAnalyticsMode === 'squad';
     const teamStats = this.statsEngine.getTeamStats(scopedMatches, { scope: 'all' });
     const mvpCard = document.getElementById('dashMvpCard');
@@ -1886,14 +2014,13 @@ window.EclipseApp = {
     const hallTitle = document.getElementById('hallOfFameTitle');
     if (formTitle) formTitle.textContent = isSquadMode ? 'Practice Lite formasi' : 'O‘yinchilar formasi';
     if (outcomeTitle) outcomeTitle.textContent = isSquadMode ? 'Practice Lite natijasi' : 'Jamoa natijasi';
-    if (hallTitle) hallTitle.textContent = isSquadMode ? 'Practice Lite Hall of Fame' : 'Hall of Fame';
-    this.renderAnalyticsScopeComparison(matches);
-    this.renderDashboardTrends(this.currentTrendPeriod);
+    if (hallTitle) hallTitle.textContent = isSquadMode ? 'Practice Lite Hall of Fame · Barcha vaqt' : 'Hall of Fame · Barcha vaqt';
+    this.renderAnalyticsScopeComparison(periodMatches);
     const insightMatches = isSquadMode
       ? scopedMatches.map(match => ({ ...match, guestStats: [] }))
       : scopedMatches;
     this.renderMatchInsights('analyticsMatchInsights', insightMatches, players);
-    this.renderRecords(scopedMatches, players);
+    this.renderRecords(this.getAnalyticsMatches(matches), players);
 
     const values = { dashTotalMatches: teamStats.totalMatches, dashWinRate: teamStats.winRate === null ? '—' : `${teamStats.winRate}%`, dashWins: teamStats.wins, dashLosses: teamStats.losses };
     Object.entries(values).forEach(([id, value]) => { const element = document.getElementById(id); if (element) element.textContent = value; });
@@ -1967,25 +2094,23 @@ window.EclipseApp = {
   // =====================================================================
   //  DASHBOARD TRENDS + PERFORMANCE FLOWCHART
   // =====================================================================
-  renderDashboardTrends(period) {
+  renderDashboardTrends(period, range) {
     const container = document.getElementById('dashTrendsContent');
     if (!container) return;
 
     const matches = this.getAnalyticsMatches(this.dataStore.getMatches());
     const players = this.dataStore.getActivePlayers?.() || this.dataStore.getPlayers();
-    const trends = this.statsEngine.getPlayerTrends(matches, players, period, { scope: 'all' });
-    const periodMeta = {
-      week: { label: 'So‘nggi 7 kun', short: '7 kun' },
-      month: { label: 'So‘nggi 30 kun', short: '30 kun' },
-      year: { label: 'So‘nggi 365 kun', short: '365 kun' }
-    }[period] || { label: 'So‘nggi 7 kun', short: '7 kun' };
-    const windowMeta = trends[0]?.window?.anchorDate ? trends[0].window : null;
-    const description = document.getElementById('formPulseDescription');
-    if (description) {
-      description.textContent = windowMeta
-        ? `${periodMeta.label}: ${windowMeta.currentLabel}. Oldingi teng oyna: ${windowMeta.previousLabel}.`
-        : `${periodMeta.label} uchun match kutilmoqda.`;
+    if (!range) {
+      document.getElementById('formPulseDescription').textContent = 'Tanlangan davrdagi matchlar.';
+      container.innerHTML = '<p>Barcha vaqt uchun teng oldingi davr mavjud emas.</p>';
+      return;
     }
+    const trends = this.statsEngine.getPlayerTrends(matches, players, period, { scope: 'all', range });
+    const windowMeta = trends[0]?.window;
+    const description = document.getElementById('formPulseDescription');
+    if (description) description.textContent = windowMeta?.anchorDate
+      ? `Joriy davr ${windowMeta.currentLabel}. Oldingi teng davr ${windowMeta.previousLabel}.`
+      : 'Bu davrda forma taqqoslash uchun match yo‘q.';
 
     const esc = value => this.escapeHtml(value);
     const number = value => Number.isFinite(value) ? value.toFixed(1) : '—';
@@ -1999,9 +2124,14 @@ window.EclipseApp = {
           <div><small>Joriy davr · ${esc(trend.window.currentLabel)}</small><strong>${number(trend.currentScore)}</strong><span>${trend.window.currentValidSamples} ta baho</span></div>
         </div><p>Shaxsiy indeks · oldingi mos kontekst = 100. Taqqoslash uchun har ikki davrda kamida uchta mos baho kerak.</p>
         <p>Joriy davr · WR ${trend.currStats.winRate == null ? '—' : esc(trend.currStats.winRate) + '%'} · K/D/A ${[trend.currStats.avgKills, trend.currStats.avgDeaths, trend.currStats.avgAssists].map(value => esc(value ?? '—')).join(' / ')}</p>
+        <button type="button" class="evidence-link" data-trend-evidence="${esc(trend.player.id)}">Joriy davr matchlari</button>
         <button type="button" class="evidence-link" data-player-id="${esc(trend.player.id)}">Profilni ochish</button>
       </details>`;
     }).join('')}</div>` : '<p class="evidence-empty">Bu davrda forma taqqoslash uchun match yo‘q.</p>';
+    container.querySelectorAll('[data-trend-evidence]').forEach(button => {
+      button.onclick = () => this.openHistoryWith({ period: 'custom', ...range,
+        participant: button.dataset.trendEvidence, scope: this.currentAnalyticsMode, evidence: 'eligible' });
+    });
     this.bindPlayerProfileLinks(container);
   },
 
@@ -2041,13 +2171,15 @@ window.EclipseApp = {
     const percent = value => metric(value) === '—' ? '—' : `${metric(value)}%`;
     const safeHero = value => value && value !== 'Ma’lumot yo‘q' ? this.escapeHtml(value) : '—';
     let periodTitle = 'Tanlangan hafta';
+    let range = null;
 
     if (period === 'week') {
       filteredMatches = this.dataStore.getMatchesForWeek(this.selectedWeekDate);
 
-      const range = window.EclipseDateUtils?.weekRange?.(this.selectedWeekDate);
-      const monStr = range?.start || this.selectedWeekDate;
-      const sunStr = range?.end || this.selectedWeekDate;
+      const week = window.EclipseDateUtils?.weekRange?.(this.selectedWeekDate);
+      const monStr = week?.start || this.selectedWeekDate;
+      const sunStr = week?.end || this.selectedWeekDate;
+      range = { from: monStr, to: sunStr };
       periodTitle = `Hafta (${fmtDate(monStr)} – ${fmtDate(sunStr)})`;
 
       if (weekDateLabel) {
@@ -2056,20 +2188,27 @@ window.EclipseApp = {
     } else if (period === 'month') {
       const now = new Date();
       periodTitle = `Oy (${now.toLocaleDateString('uz-UZ', { month: 'long', year: 'numeric' })})`;
+      const month = String(now.getMonth() + 1).padStart(2, '0');
+      const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      range = { from: `${now.getFullYear()}-${month}-01`, to: `${now.getFullYear()}-${month}-${lastDay}` };
       filteredMatches = this.dataStore.getMatchesForMonth(now.getFullYear(), now.getMonth() + 1);
     } else if (period === 'year') {
       const now = new Date();
       periodTitle = `Yil (${now.getFullYear()})`;
+      range = { from: `${now.getFullYear()}-01-01`, to: `${now.getFullYear()}-12-31` };
       filteredMatches = this.dataStore.getMatchesForYear(now.getFullYear());
     } else if (period === 'custom' && dateFrom && dateTo) {
       periodTitle = `Oraliq (${fmtDate(dateFrom)} – ${fmtDate(dateTo)})`;
+      range = { from: dateFrom, to: dateTo };
       filteredMatches = this.dataStore.getMatchesByDateRange(dateFrom, dateTo);
     } else {
       periodTitle = 'Barcha vaqt';
       filteredMatches = this.dataStore.getMatches();
     }
 
-    filteredMatches = this.getAnalyticsMatches(filteredMatches);
+    const periodMatches = filteredMatches;
+    filteredMatches = this.getAnalyticsMatches(periodMatches);
+    this.renderDashboardTrends(period, range);
 
     const players = this.dataStore.getPlayers();
     const isSquadMode = this.currentAnalyticsMode === 'squad';
@@ -2134,6 +2273,7 @@ window.EclipseApp = {
           <div class="stat-card-title"><i class="fa-solid fa-trophy"></i> Win Rate</div>
           <div class="stat-card-value">${winRate === null ? '—' : `${winRate}%`}</div>
           <div class="stat-card-desc">${wins} W / ${losses} L</div>
+          <button type="button" class="evidence-link" data-wr-evidence>Hisobga kirgan matchlar</button>
         </div>
         <div class="stat-card stat-card--gold">
           <div class="stat-card-title"><i class="fa-solid fa-burst"></i> ${isSquadMode ? 'ECL o‘yinchilari Damage' : 'Jami Damage'}</div>
@@ -2431,7 +2571,13 @@ window.EclipseApp = {
     `;
 
     content.innerHTML = html;
+    const wrEvidence = content.querySelector('[data-wr-evidence]');
+    if (wrEvidence) wrEvidence.onclick = () => this.openHistoryWith({ ...(range ? { period: 'custom', ...range } : {}),
+      scope: this.currentAnalyticsMode, evidence: 'wr' });
     this.bindPlayerProfileLinks(content);
+    if (document.getElementById('page-statistics')?.classList?.contains('active')) {
+      this.renderAnalyticsArchive(this.dataStore.getMatches(), this.dataStore.getAllPlayers?.() || players, periodMatches);
+    }
   },
 
   // =====================================================================

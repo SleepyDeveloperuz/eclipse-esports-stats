@@ -271,6 +271,19 @@ window.StatsEngine = class StatsEngine {
    * so an older import never pretends to describe the device's current week.
    */
   static getPeriodWindows(matches, period = 'week', options = {}) {
+    if (options.range) {
+      const start = StatsEngine.parseIsoDateUtc(options.range.from);
+      const end = StatsEngine.parseIsoDateUtc(options.range.to);
+      if (!start || !end || end < start) return null;
+      const days = Math.round((end - start) / 86400000) + 1;
+      const previous = {
+        from: StatsEngine.toIsoDateUtc(StatsEngine.addUtcDays(start, -days)),
+        to: StatsEngine.toIsoDateUtc(StatsEngine.addUtcDays(start, -1))
+      };
+      const current = { ...options.range };
+      for (const range of [current, previous]) range.label = StatsEngine.formatWindowLabel(range.from, range.to);
+      return { period, days, anchorDate: current.to, current, previous };
+    }
     const sizes = { week: 7, month: 30, year: 365 };
     const normalizedPeriod = Object.prototype.hasOwnProperty.call(sizes, period) ? period : 'week';
     const today = StatsEngine.parseIsoDateUtc(options?.today)

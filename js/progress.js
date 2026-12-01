@@ -1,4 +1,4 @@
-import { METRICS, eligibleMatches, observations, progressOverview, weeklyReport } from './progress-model.js?v=2.45.0';
+import { METRICS, eligibleMatches, observations, progressOverview, weeklyReport } from './progress-model.js?v=2.46.0';
 import { FOCUS_METRICS, adjacentWeek, focusBaseline, focusSignals, compareFocus } from './weekly-focus-model.js?v=2.35.0';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = value => value === null || value === undefined ? '—' : Number(value).toLocaleString('en-US', { maximumFractionDigits: 1 });
@@ -22,6 +22,13 @@ export class ProgressHub {
     if (!response.ok) throw new Error(result.error || 'Server bilan bog‘lanib bo‘lmadi.');
     return result;
   }
+  prepareFocus(decision) {
+    this.tab = 'weekly';
+    this.scope = this.app.currentAnalyticsMode === 'squad' ? 'squad' : 'team5';
+    this.date = today();
+    this.incomingDecision = decision;
+  }
+
   async render() {
     this.container = document.getElementById('progressContainer');
     const generation = ++this.generation;
@@ -262,7 +269,14 @@ export class ProgressHub {
     const id = `${week.start}_${week.scope}`, saved = this.focuses.find(f => f.id === id);
     const previous = this.focuses.find(f => f.scope === week.scope && f.start === adjacentWeek(week.start, -1));
     const admin = this.app.authManager.isAdmin(), editable = admin && week.start <= today() && week.end >= today();
-    const draft = this.focusDrafts.get(id) || { task: saved?.task || '', metric: saved?.metric || 'deathsPerMinute' };
+    if (editable && !this.toolsLoading && this.incomingDecision) {
+      const decision = this.incomingDecision;
+      this.focusDrafts.set(id, { task: decision.decision.slice(0, 280), metric: saved?.metric || 'deathsPerMinute',
+        source: { decisionId: decision.id, matchId: decision.matchId || null } });
+      this.incomingDecision = null;
+    }
+    const draft = this.focusDrafts.get(id) || { task: saved?.task || '', metric: saved?.metric || 'deathsPerMinute', source: saved?.source };
+    const source = editable ? draft.source : saved?.source;
     const signals = saved?.signals || (admin ? focusSignals(this.data, adjacentWeek(week.start, -1), week.scope) : null);
     const followup = previous ? compareFocus(previous.baseline, focusBaseline(this.data, previous.start, week.scope, previous.metric)) : null;
     this.focusId = id;
@@ -309,6 +323,10 @@ export class ProgressHub {
         <p class="weekly-focus-task">${esc(saved.task)}</p>
         <p class="weekly-focus-metric-tag">Kuzatiladi: <strong>${esc(FOCUS_METRICS[saved.metric])}</strong></p>
       </div>` : '<p class="text-dim">Captain bu hafta uchun hali vazifa belgilamagan.</p>'}
+      ${source ? `<div class="settings-actions">
+        <button type="button" class="evidence-link" data-focus-decision="${esc(source.decisionId)}">Briefingdagi qaror</button>
+        ${source.matchId && this.data.matches?.some(match => match.id === source.matchId) ? `<button type="button" class="evidence-link" data-progress-match="${esc(source.matchId)}">Manba match</button>` : ''}
+      </div>` : ''}
       ${previous ? `<aside class="weekly-focus-followup">
         <h4>Oldingi fokusga qaytish · ${previous.start}</h4>
         <p class="previous-task-quote">“${esc(previous.task)}”</p>
@@ -341,7 +359,7 @@ export class ProgressHub {
   }
   bind() {
     const rememberFocus = () => {
-      this.focusDrafts.set(this.focusId, { task: this.container.querySelector('#weekly-focus-task').value, metric: this.container.querySelector('#weekly-focus-metric').value });
+      this.focusDrafts.set(this.focusId, { ...this.focusDrafts.get(this.focusId), task: this.container.querySelector('#weekly-focus-task').value, metric: this.container.querySelector('#weekly-focus-metric').value });
       this.container.querySelector('.weekly-focus-status').textContent = 'Saqlanmagan qoralama · shu sessiyada saqlanadi.';
     };
     this.container.querySelector('#weekly-focus-task')?.addEventListener('input', rememberFocus);
@@ -351,6 +369,8 @@ export class ProgressHub {
       this.draw();
       [...this.container.querySelectorAll(`[${attribute}]`)].find(node => node.getAttribute(attribute) === value)?.focus({ preventScroll: true });
     };
+    const decisionLink = this.container.querySelector('[data-focus-decision]');
+    if (decisionLink) decisionLink.onclick = () => this.app.navigate('briefing', { decisionId: decisionLink.dataset.focusDecision });
     this.container.querySelectorAll('[data-progress-tab]').forEach(b => b.onclick = () => {
       this.tab = b.dataset.progressTab; redraw('data-progress-tab', this.tab);
     });
@@ -398,7 +418,8 @@ export class ProgressHub {
       const id = this.focusId, task = this.container.querySelector('#weekly-focus-task').value.trim(), metric = this.container.querySelector('#weekly-focus-metric').value;
       if (!task) throw new Error('Avval bitta aniq vazifa yozing.');
       this.container.querySelector('.weekly-focus-status').textContent = 'Saqlanmoqda…';
-      try { await this.request('', { action: 'save_weekly_focus', date: this.date, scope: this.scope, task, metric, expectedRevision: this.data.revision, expectedFocusRevision: this.focusRevision }); }
+      const source = this.focusDrafts.get(id)?.source || this.focuses.find(focus => focus.id === id)?.source;
+      try { await this.request('', { action: 'save_weekly_focus', date: this.date, scope: this.scope, task, metric, ...(source ? { source } : {}), expectedRevision: this.data.revision, expectedFocusRevision: this.focusRevision }); }
       catch (error) { const status = this.container.querySelector('.weekly-focus-status'); if (status) status.textContent = 'Saqlanmadi. Qoralamangiz saqlanib turibdi.'; throw error; }
       const currentDraft = this.focusDrafts.get(id);
       // The user may keep typing or change tabs while the request is in flight.

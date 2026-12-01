@@ -110,3 +110,27 @@ test('allowed private upload reaches OCR while a non-captain receives no approva
   assert.ok(sent.some(call => String(call.chat_id) === '100' && call.reply_markup?.inline_keyboard));
   assert.ok(sent.filter(call => call.chat_id === 200).every(call => !(call.reply_markup?.inline_keyboard || []).flat().some(button => button.callback_data?.startsWith('sub_'))));
 });
+
+test('each Telegram status button reads its own draft with the acting sender', async t => {
+  configure(t, { ...env, TELEGRAM_BOT_TOKEN: 'fixture-token' });
+  const replies = [];
+  const first = 'sub_1234567890abcdef12345678', second = 'sub_2234567890abcdef12345678';
+  t.mock.method(globalThis, 'fetch', async (_url, request) => {
+    replies.push(JSON.parse(request.body).text);
+    return new Response('{"ok":true}');
+  });
+  const reads = [];
+  const deps = { getOwnTelegramSubmission: async (id, sender) => {
+    reads.push([id, sender]);
+    if (sender !== '200') return null;
+    return { status: id === first ? 'pending' : 'approved' };
+  } };
+  for (const id of [first, second]) {
+    assert.equal((await handleTelegramWebhook(callback(200, 'draft_status:' + id), deps)).action, 'submission_status');
+  }
+  await handleTelegramWebhook(callback(300, 'draft_status:' + first), deps);
+  assert.deepEqual(reads, [[first, '200'], [second, '200'], [first, '300']]);
+  assert.match(replies[0], /kutmoqda/);
+  assert.match(replies[1], /tasdiqlandi/);
+  assert.match(replies[2], /kirish yopiq/);
+});

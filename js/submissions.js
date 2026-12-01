@@ -74,7 +74,7 @@ window.SubmissionManager = class SubmissionManager {
     })).catch(() => {}).finally(() => clearTimeout(timeout));
   }
 
-  async request(method = 'GET', body = null, submissionId = null) {
+  async request(method = 'GET', body = null, submissionId = null, { quiet = false } = {}) {
     const headers = {};
     if (body) headers['Content-Type'] = 'application/json';
     const token = method === 'PATCH' || method === 'DELETE'
@@ -94,7 +94,7 @@ window.SubmissionManager = class SubmissionManager {
       const error = new Error(payload.error || 'Submission bilan bog‘lanishda xatolik');
       error.status = response.status;
       error.code = payload.code;
-      if (response.status === 401) {
+      if (response.status === 401 && !quiet) {
         const generation = this.renderGeneration;
         this.auth.showViewerLoginModal?.(() => {
           if (generation !== this.renderGeneration || !this.container?.closest('.page-section')?.classList.contains('active')) return;
@@ -137,6 +137,18 @@ window.SubmissionManager = class SubmissionManager {
     }
   }
 
+  renderQueue() {
+    const counts = this.data.counts || {};
+    this.filter = 'pending';
+    this.container.innerHTML = `<section class="submission-panel submission-inbox">
+      <header class="submission-panel__header"><h2>Tekshiruv navbati</h2><span>${Number(counts.pending) || 0} ta kutilmoqda</span></header>
+      ${this.filtersMarkup(counts)}
+      <div class="submission-list" id="submissionList">${this.listMarkup()}</div>
+    </section>`;
+    this.bindInbox();
+    this.updatePendingBadge();
+  }
+
   loadingMarkup() {
     return `<div class="submission-loading" role="status" aria-live="polite"><span></span><div><strong>Practice Desk ochilmoqda</strong><small>Submission navbati tekshirilmoqda…</small></div></div>`;
   }
@@ -169,7 +181,7 @@ window.SubmissionManager = class SubmissionManager {
         ${!item && !this.auth.isAdmin() ? '<button type="button" class="btn btn-primary" data-submission-login>Kapitan sifatida kirish</button>' : ''}
         ${editable ? this.formMarkup() : item ? this.cardMarkup(item) : ''}
       </section>`;
-    this.container.querySelector('[data-submission-back]').onclick = () => window.EclipseApp?.navigate('submissions');
+    this.container.querySelector('[data-submission-back]').onclick = () => window.EclipseApp?.navigate(this.auth.isAdmin() ? 'review-queue' : 'submissions');
     this.container.querySelector('[data-submission-login]')?.addEventListener('click', () => this.auth.showLoginModal());
     if (editable) {
       this.bindForm();
@@ -199,6 +211,7 @@ window.SubmissionManager = class SubmissionManager {
 
   renderState() {
     if (!this.container) return;
+    if (this.queueOnly && this.auth.isAdmin()) { this.renderQueue(); return; }
     this._scanQuality = null;
     const counts = this.data.counts || {};
     const isAdmin = this.auth.isAdmin();
@@ -224,7 +237,7 @@ window.SubmissionManager = class SubmissionManager {
       <div class="submission-mode-switch" role="group" aria-label="Match kiritish usuli">
         <button type="button" class="btn btn-secondary active" data-mode="single"><i class="fa-solid fa-camera"></i> Bitta match (AI Skaner)</button>
         <button type="button" class="btn btn-secondary" data-open-batch><i class="fa-solid fa-layer-group"></i> Multi-match upload (3–10 rasm)</button>
-        <button type="button" class="btn btn-secondary" data-open-manual><i class="fa-solid fa-keyboard"></i> Qo‘lda kiritish (Forma)</button>
+        ${isAdmin ? '<button type="button" class="btn btn-secondary" data-open-manual><i class="fa-solid fa-keyboard"></i> Qo‘lda kiritish</button>' : ''}
       </div>
       <div class="submission-layout">
         <section class="submission-panel submission-compose" aria-labelledby="submissionFormTitle">
@@ -377,6 +390,7 @@ window.SubmissionManager = class SubmissionManager {
         </div>
         ${draft.notes ? `<p class="submission-card__notes">${this.escape(draft.notes)}</p>` : ''}
         ${reviewReason}
+        ${isAdmin && item.status === 'pending' ? `<button type="button" class="btn btn-secondary" data-open-submission="${this.escape(item.id)}">Qoralamani ochish</button>` : ''}
         ${!isAdmin && item.status === 'rejected' ? `<button type="button" class="btn btn-sm btn-secondary" data-resubmit="${this.escape(item.id)}">Tuzatib qayta yuborish</button>` : ''}
         ${adminControls}
       </article>`;
@@ -967,6 +981,7 @@ window.SubmissionManager = class SubmissionManager {
       pending = { signature, id: window.crypto?.randomUUID?.() || `submit_${Date.now()}_${Math.random().toString(36).slice(2)}` };
     }
     this.pendingSave = pending;
+    this.persistPendingSave?.();
     try { if (key) sessionStorage.setItem(key, JSON.stringify(pending)); } catch { /* Keep the in-memory receipt. */ }
     let result;
     try {
@@ -1056,6 +1071,9 @@ window.SubmissionManager = class SubmissionManager {
   }
 
   bindAdminActions() {
+    this.container?.querySelectorAll('[data-open-submission]').forEach(button => {
+      button.onclick = () => window.EclipseApp.navigate('submissions', { submissionId: button.dataset.openSubmission });
+    });
     this.container?.querySelectorAll('[data-resubmit]').forEach(button => {
       button.addEventListener('click', () => this.prefillRejected(button.dataset.resubmit));
     });
@@ -1175,12 +1193,12 @@ window.SubmissionManager = class SubmissionManager {
     }
   }
 
-  updatePendingBadge() {
+  updatePendingBadge(counts = this.data.counts) {
     const badge = document.getElementById('submissionPendingBadge');
     if (!badge) return;
-    const pending = Number(this.data.counts?.pending) || 0;
+    const pending = Number(counts?.pending) || 0;
     badge.textContent = String(pending);
     badge.hidden = pending === 0;
-    badge.setAttribute('aria-label', `${pending} ta kutilayotgan submission`);
+    badge.setAttribute('aria-label', `${pending} ta kutilayotgan qoralama`);
   }
 };

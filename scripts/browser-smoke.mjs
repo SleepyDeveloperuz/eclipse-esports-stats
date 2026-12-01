@@ -14,12 +14,16 @@ if (!browser) throw new Error('Set CHROME_BIN to the Chrome or Chromium executab
 const id = 'sub_1234567890abcdef12345678';
 const roster = [{id:'p1',name:'Fixture Teammate',primaryRole:'Gold Laner'}];
 const record = {id,updatedAt:'2026-11-19T08:00:00Z',status:'pending',source:'manual',submitter:{role:'viewer',claimedPlayerId:'p1',claimedPlayerName:roster[0].name},draft:{claimedPlayerId:'p1',date:'2026-11-19',matchType:'ranked',result:'win',durationFormatted:'12:10',notes:'Fixture draft',playerStats:[{playerId:'p1',heroUsed:'Miya',kills:9,deaths:1,assists:5}]}};
+const fixtureDate = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' });
+const historyMatch = () => ({ id: 'fixture-scrim', date: fixtureDate(), scope: 'individual', result: 'loss',
+  matchType: 'scrim', sourceBattleId: '958494160887065787', playerStats: record.draft.playerStats });
+const decision = { id: 'review_fixture', type: 'vod', title: 'Fixture VOD', decision: 'Har epizodni ko‘rib chiqish', matchId: 'fixture-scrim' };
 const catalog = [{id:1,name:'Miya',roles:['Marksman'],lanes:['Gold'],images:{}}];
 const snapshot = data => ({status:'fresh',updatedAt:'2026-11-19T08:00:00Z',data});
 let queries = [], scenario;
-let committed, saveKeys, backgroundSync;
+let committed, saveKeys, backgroundSync, focus, batchRecords;
 const reset = next => {
-  scenario = next; queries = []; committed = null; saveKeys = []; backgroundSync = false;
+  scenario = next; queries = []; committed = null; saveKeys = []; backgroundSync = false; focus = null; batchRecords = new Map();
 };
 const server = createServer(async (req,res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
@@ -27,6 +31,10 @@ const server = createServer(async (req,res) => {
   if(path.startsWith('/api/')) {
     queries.push([path+url.search,req.method]);
     let status=200, data;
+    if (scenario === 'public' && ['/api/sync', '/api/submissions', '/api/briefing'].includes(path) && !req.headers.authorization) {
+      res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Login required' }));
+      return;
+    }
     if(path==='/api/auth') {
       status = scenario === 'auth' && queries.filter(([route]) => route === '/api/auth').length === 1 ? 503 : 200;
       data={valid:status===200,viewerRequired:true};
@@ -35,6 +43,11 @@ const server = createServer(async (req,res) => {
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString());
       saveKeys.push(body.idempotencyKey);
+      if (scenario === 'workflows') {
+        if (!batchRecords.has(body.idempotencyKey)) batchRecords.set(body.idempotencyKey, { ...body.draft, id: 'batch-' + batchRecords.size });
+        res.writeHead(201, { 'Content-Type': 'application/json' }).end(JSON.stringify({ match: batchRecords.get(body.idempotencyKey) }));
+        return;
+      }
       if (!committed) {
         committed = { ...body.draft, id: 'saved-match', scope: 'individual' };
         // Commit first, then drop the connection before the JSON acknowledgement.
@@ -52,13 +65,32 @@ const server = createServer(async (req,res) => {
         data = { match: committed };
       }
     } else if (path === '/api/submissions') {
-      data = url.searchParams.has('id') ? { submission: record, roster } : { submissions: [], counts: {} };
+      const feature = url.searchParams.get('feature');
+      data = feature === 'weekly' ? { focuses: focus ? [focus] : [], reports: [], focusRevision: Number(Boolean(focus)) }
+        : feature === 'scan_quality' ? { unavailable: true } : feature ? {}
+        : url.searchParams.has('id') ? { submission: record, roster }
+        : scenario === 'workflows' ? { submissions: [record], counts: { pending: 1, total: 1 } } : { submissions: [], counts: {} };
+      if (req.method === 'PATCH' && scenario === 'workflows') {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString());
+        if (body.action === 'save_weekly_focus') {
+          const monday = new Date(body.date + 'T12:00:00Z');
+          monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+          const start = monday.toISOString().slice(0, 10);
+          focus = { ...body, id: `${start}_${body.scope}`, start };
+          data = { success: true, focuses: [focus] };
+        }
+      }
+    } else if (path === '/api/briefing') {
+      data = { focus: ['Fixture fokus'], polls: [{ id: 'fixture_poll', question: 'Qaysi layn?', active: true,
+        options: [{ id: 'a', label: 'Mid', votes: 0 }, { id: 'b', label: 'Roam', votes: 0 }] }], decisionLog: [decision] };
     } else if (path === '/api/sync') {
       if (committed) {
         backgroundSync = true;
         return; // The UI must confirm the write while this read is pending.
       }
-      data = { revision:1, players:roster, matches:[] };
+      data = { revision:1, players:roster, matches:scenario === 'workflows' ? [historyMatch(), ...batchRecords.values()] : [] };
     }
     else if(path==='/api/mlbb-heroes') { data=snapshot(req.headers.authorization ? [] : catalog); }
     else if(path==='/api/mlbb-meta') { data=snapshot({rank:url.searchParams.get('rank'),days:7,eclipse:[{heroId:1,name:'Miya',tier:'A',eclipseRank:1,officialRank:1,eclipseScore:75}],official:[]}); }
@@ -112,7 +144,7 @@ async function tab(width,height,mobile){
  return {targetId,call,evaluate,wait};
 }
 try{
- for(const width of [390,1440]){
+ for(const width of [390,1024,1440]){
   reset('auth');
   const t=await tab(width,width===390?844:900,width===390);
   const script=`if (location.origin === ${JSON.stringify(base)}) { sessionStorage.setItem('eclipse_admin_token','fixture-admin'); sessionStorage.setItem('eclipse_admin_session','true'); }`;
@@ -169,6 +201,99 @@ try{
   assert.equal(await entry.evaluate("EclipseApp.dataStore.getMatches().filter(match => match.id === 'saved-match').length"), 1);
   console.log(width + 'px: lost save response recovered with the same key and confirmed while sync remained pending');
   await send('Target.closeTarget', { targetId: entry.targetId });
+
+  reset('workflows');
+  const work = await tab(width, width === 390 ? 844 : 900, width === 390);
+  await work.call('Page.addScriptToEvaluateOnNewDocument', { source: script });
+  await work.call('Page.navigate', { url: base });
+  await work.wait("document.querySelector('[data-dashboard-queue] button')?.checkVisibility()");
+  await work.evaluate("document.querySelector('[data-dashboard-queue] button').click()");
+  await work.wait("document.querySelector('#practiceNotes')?.value === 'Fixture draft'");
+  await work.evaluate("EclipseApp.navigate('review-queue'); true");
+  await work.wait("document.querySelector('[data-open-submission]') && !document.querySelector('#practiceSubmissionForm')");
+  await work.evaluate("EclipseApp.navigate('settings'); true");
+  const previousQueries = queries.length;
+  await work.evaluate(`(() => {
+    const input = document.querySelector('#importFile');
+    const files = new DataTransfer();
+    files.items.add(new File([JSON.stringify({players:[],matches:[],exportedAt:'2026-11-18'})], 'backup.json', {type:'application/json'}));
+    input.files = files.files; input.dispatchEvent(new Event('change'));
+  })()`);
+  await work.wait("!document.getElementById('importBtn').disabled && document.getElementById('restorePreview').textContent.includes('0 match')");
+  await work.evaluate("document.getElementById('cancelImportBtn').click()");
+  assert.ok(await work.evaluate("document.getElementById('importBtn').disabled && EclipseApp.dataStore.getMatches().some(match => match.id === 'fixture-scrim')"));
+  assert.ok(queries.slice(previousQueries).every(([, method]) => method === 'GET'));
+
+  await work.evaluate("EclipseApp.openHistoryWith({scope:'squad',type:'scrim',result:'losses',period:'30',q:'Fixture'}); true");
+  await work.wait("document.querySelectorAll('.match-ledger [data-ledger-id]').length === 1");
+  await work.evaluate("document.querySelector('.match-ledger summary').click()");
+  const expectedPanel = width >= 900 ? '.history-detail' : '.match-ledger';
+  assert.equal(await work.evaluate("document.querySelector('.history-detail').checkVisibility()"), width >= 900);
+  await work.evaluate(`document.querySelector('${expectedPanel} [data-history-profile]').click()`);
+  await work.wait("document.querySelector('#page-player-profile.active') && document.querySelector('#playerProfileContainer').textContent.includes('Fixture Teammate')");
+  await work.evaluate("history.back()");
+  await work.wait("document.querySelector('#page-match-history.active') && new URL(location.href).searchParams.get('match') === 'fixture-scrim'");
+  assert.equal(await work.evaluate("document.getElementById('matchQuickSearch').value"), 'Fixture');
+
+  await work.evaluate("EclipseApp.navigate('batch'); true");
+  await work.wait("document.querySelector('#batchQueue')");
+  await work.evaluate(`(() => {
+    const batch = EclipseApp.batchManager;
+    for (let i = 0; i < 5; i++) {
+      const group = { score: {index: 0}, battleId: String(958494160887065780n + BigInt(i)), result:'win' };
+      batch.addItem(group, [], [{name:'score-'+i+'.jpeg'}], '${fixtureDate()}', 'ranked');
+      const item = batch.items[i];
+      item.worker.restoreDraft({ fields:{practiceDate:'${fixtureDate()}',practiceMatchType:'ranked',practiceNotes:'Batch '+i},
+        source:'ocr', result:'win', playerStats:[{playerId:'p1',heroUsed:'Miya',kills:'9',deaths:'1',assists:'5'}] });
+      item.worker.imageNames = ['score-'+i+'.jpeg', ''];
+      item.state = i < 2 ? 'ready' : 'waiting';
+      batch.itemStatus(item, 'Fixture');
+    }
+    batch.run('send');
+    return true;
+  })()`);
+  await work.wait("EclipseApp.batchManager?.items.filter(item => item.state === 'sent').length === 2");
+  await work.evaluate(`(() => {
+    const batch = EclipseApp.batchManager;
+    for (const item of batch.items.slice(2)) {
+      item.state = 'review';
+      item.worker.container.querySelector('#practiceNotes').value += ' corrected';
+      item.worker.saveDraft();
+    }
+  })()`);
+  await work.call('Page.reload', {});
+  await work.wait("window.EclipseApp?.batchManager?.items.length === 5 && document.body.textContent.includes('Navbat tiklandi')");
+  assert.ok(await work.evaluate(`EclipseApp.batchManager.items.slice(2).every(item => item.state === 'review' &&
+    item.worker.container.querySelector('#practiceNotes').value.endsWith(' corrected') && item.root.querySelector('input[type=file]').type === 'file')`));
+  await work.evaluate("EclipseApp.batchManager.run('send'); true");
+  await work.wait("EclipseApp.batchManager?.items.every(item => item.state === 'sent')");
+  assert.equal(batchRecords.size, 5);
+  assert.equal(saveKeys.length, 5);
+
+  await work.evaluate("EclipseApp.navigate('briefing'); true");
+  await work.wait("document.querySelector('[data-action=focus-decision]')");
+  await work.evaluate("document.querySelector('[data-action=focus-decision]').click()");
+  await work.wait("document.querySelector('#weekly-focus-task')?.value.includes('Har epizodni')");
+  await work.evaluate("document.querySelector('[data-progress-action=save-focus]').click()");
+  await work.wait("document.querySelector('.weekly-focus-status')?.textContent.includes('Jamoaga saqlangan')");
+  assert.deepEqual(focus?.source, { decisionId: decision.id, matchId: decision.matchId });
+  await work.evaluate("document.querySelector('[data-focus-decision]').click()");
+  await work.wait("document.activeElement?.dataset.briefingDecision === 'review_fixture'");
+  await send('Target.closeTarget', { targetId: work.targetId });
+  const viewer = await tab(width, width === 390 ? 844 : 900, width === 390);
+  await viewer.call('Page.addScriptToEvaluateOnNewDocument', {
+    source: "sessionStorage.setItem('eclipse_viewer_token','fixture-viewer')"
+  });
+  await viewer.call('Page.navigate', { url: base });
+  await viewer.wait("document.querySelector('[data-command=briefing][data-poll-id=fixture_poll]')");
+  await viewer.evaluate("document.querySelector('[data-command=briefing][data-poll-id=fixture_poll]').click()");
+  await viewer.wait("document.activeElement?.dataset.pollCard === 'fixture_poll'");
+  await viewer.evaluate("EclipseApp.navigate('progress'); true");
+  await viewer.wait("document.querySelector('[data-progress-tab=weekly]')");
+  await viewer.evaluate("document.querySelector('[data-progress-tab=weekly]').click(); true");
+  await viewer.wait("document.querySelector('.weekly-focus-task')?.textContent.includes('Har epizodni') && !document.querySelector('[data-progress-action=save-focus]')");
+  await send('Target.closeTarget', { targetId: viewer.targetId });
+  console.log(width + 'px: dashboard queue, cancelled restore, history back, Batch reload and linked focus passed');
  }
  reset('public');
  const publicTab=await tab(1440,900,false);
@@ -181,6 +306,10 @@ try{
  await publicTab.evaluate("document.querySelector('[data-meta-view=patches]').click()");
  await publicTab.wait("document.body.textContent.includes('Fixture patch notes')");
  assert.ok(queries.every(([path])=>path.startsWith('/api/mlbb-')));
+ const protectedStatus = await publicTab.call('Runtime.evaluate', {
+   expression: "fetch('/api/sync').then(response => response.status)", awaitPromise: true, returnByValue: true
+ });
+ assert.equal(protectedStatus.result.value, 401);
  console.log('Fresh public tab: tier list, hero search and patch tab loaded using public endpoints only');
 } finally{
  await send('Browser.close').catch(() => {});

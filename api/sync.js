@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { readTeamFiles, writeTeamFiles, withTeamTransaction, isTursoConfigured } from '../lib/team-store.js';
+import { rosterAliases } from '../lib/roster-matcher.js';
 import { normaliseAwardEvidence } from '../lib/match-awards.js';
 import { cleanText, cleanId, cleanDate, parseDuration } from '../lib/utils.js';
 import { telegramSecretMatches } from '../lib/telegram-security.js';
@@ -101,6 +102,7 @@ function normalisePlayer(player) {
     secondaryRole: ROLES.has(player?.secondaryRole) ? player.secondaryRole : null,
     tags: [...new Map((Array.isArray(player?.tags) ? player.tags : []).map(tag => cleanText(tag, 24)).filter(Boolean).map(tag => [tag.toLocaleLowerCase('en-US'), tag])).values()].slice(0, 5),
     captain: player?.captain === true,
+    ...(Array.isArray(player?.aliases) ? { aliases: [...new Set(player.aliases.map(alias => cleanText(alias, 80)).filter(Boolean))].slice(0, 20) } : {}),
     heroPool: [...new Map((Array.isArray(player?.heroPool) ? player.heroPool : []).filter(entry => Number.isSafeInteger(Number(entry?.heroId)) && Number(entry.heroId) > 0 && ['comfort', 'backup', 'learning'].includes(entry.status)).map(entry => [Number(entry.heroId), { heroId: Number(entry.heroId), heroName: cleanText(entry.heroName, 80), status: entry.status }])).values()].slice(0, 20),
     createdAt,
     updatedAt: optionalTimestamp(player?.updatedAt) || createdAt,
@@ -427,6 +429,12 @@ export default async function handler(req, res) {
       }
       const data = normalisePayload(JSON.parse(file.content));
       const collection = req.query?.collection || null;
+      if (isViewerAuthConfigured() || isBotAuthorized) {
+        data.players = data.players.map(player => {
+          const aliases = rosterAliases(player);
+          return aliases.length ? { ...player, aliases } : player;
+        });
+      }
       if (collection === 'roster') {
         return res.status(200).json({
           players: data.players || [],

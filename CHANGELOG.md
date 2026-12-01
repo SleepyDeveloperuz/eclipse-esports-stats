@@ -4,6 +4,17 @@ Barcha yangilanishlar, yangi funksiyalar, arxitektura o'zgarishlari va tuzatishl
 
 ---
 
+## [v2.46.0] — 2026-12-01
+
+- Bosh sahifadan tekshiruv kutayotgan qoralamaga o‘tish mumkin. Telegram’dagi «Holatini ko‘rish» tugmasi o‘sha qoralama bo‘yicha kapitanning qarorini yoki tekshiruv kutilayotganini ko‘rsatadi.
+- Batch sahifasi shu brauzer varag‘ida yangilanganda juftlangan rasmlarning qoralamalari, tuzatishlar va yuborish holati tiklanadi.
+- Matchlar tarixida sana, natija va tur filtrlarini birga ishlatish mumkin. O‘yinchi profilidan qaytilganda avvalgi tanlov saqlanadi.
+- Qidiruv BattleID va o‘yinchining eski niki orqali ham ishlaydi. Kapitan roster profilida hero toifalarini belgilashi mumkin.
+- Briefing qarorini haftalik fokusga o‘tkazish, Scouting tahlilini jamoaga ulashish va Meta Lab’da rosterning hero natijalarini ko‘rish mumkin.
+- Sozlamalarda zaxira nusxa tarkibini importdan oldin ko‘rish va sinxronlashda farqlangan qiymatlarni solishtirish mumkin.
+
+---
+
 ## [v2.45.0] — 2026-11-30
 
 - Bir xil BattleID bitta rasmiy matchga bog‘lanadi. Qo‘shimcha skandagi farqlarni kapitan solishtirib tasdiqlashi mumkin.

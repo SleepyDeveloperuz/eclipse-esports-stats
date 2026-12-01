@@ -250,6 +250,7 @@ class DataStore {
       secondaryRole: DataStore.ROLES.has(source.secondaryRole) ? source.secondaryRole : null,
       tags: [...new Map((Array.isArray(source.tags) ? source.tags : []).map(tag => this.cleanText(tag, 24)).filter(Boolean).map(tag => [tag.toLocaleLowerCase('en-US'), tag])).values()].slice(0, 5),
       captain: source.captain === true,
+      ...(Array.isArray(source?.aliases) ? { aliases: [...new Set(source.aliases.map(alias => this.cleanText(alias, 80)).filter(Boolean))].slice(0, 20) } : {}),
       heroPool: [...new Map((Array.isArray(source.heroPool) ? source.heroPool : []).filter(entry => Number.isSafeInteger(Number(entry?.heroId)) && Number(entry.heroId) > 0 && ['comfort', 'backup', 'learning'].includes(entry.status)).map(entry => [Number(entry.heroId), { heroId: Number(entry.heroId), heroName: this.cleanText(entry.heroName, 80), status: entry.status }])).values()].slice(0, 20),
       createdAt,
       updatedAt: this.normalizeTimestamp(source.updatedAt, createdAt),

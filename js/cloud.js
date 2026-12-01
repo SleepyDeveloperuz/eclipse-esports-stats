@@ -418,6 +418,31 @@ window.CloudSync = class CloudSync {
     this.pendingConflict = null;
   }
 
+  describeConflict({ fields, local, remote }) {
+    const names = new Map((this.db.getAllPlayers?.() || this.db.getPlayers()).map(player => [player.id, player.name]));
+    const labels = { goldEarned: 'Gold', heroUsed: 'Hero', result: 'Natija', notes: 'Izoh', date: 'Sana', playerStats: 'Tarkib', guestStats: 'Guestlar', matchType: 'Match turi', durationSeconds: 'Davomiylik (soniya)' };
+    const format = value => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+    const diffs = [];
+    const compare = (name, a, b) => {
+      if (JSON.stringify(a) === JSON.stringify(b)) return;
+      if (a && b && !Array.isArray(a) && !Array.isArray(b) && typeof a === 'object' && typeof b === 'object') {
+        for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+          if (key !== 'updatedAt') compare([name, labels[key] || key].filter(Boolean).join(' · '), a[key], b[key]);
+        }
+      } else if (Array.isArray(a) && Array.isArray(b) && [...a, ...b].every(row => row?.playerId || row?.guestId)) {
+        const left = new Map(a.map(row => [row.playerId || row.guestId, row]));
+        const right = new Map(b.map(row => [row.playerId || row.guestId, row]));
+        for (const id of new Set([...left.keys(), ...right.keys()])) {
+          compare(names.get(id) || left.get(id)?.guestName || right.get(id)?.guestName || name, left.get(id), right.get(id));
+        }
+      } else diffs.push([name, format(a), format(b)]);
+    };
+    if (!local || !remote) return [['Yozuv', local ? 'Mavjud' : 'O‘chirilgan', remote ? 'Mavjud' : 'O‘chirilgan']];
+    if (fields.includes('record')) compare('', local, remote);
+    else fields.forEach(key => compare(labels[key] || key, local[key], remote[key]));
+    return diffs;
+  }
+
   showConflictDialog() {
     if (typeof document === 'undefined' || document.getElementById('syncConflictDialog')) return;
     let pending = this.pendingConflict;
@@ -437,13 +462,25 @@ window.CloudSync = class CloudSync {
       const legend = document.createElement('legend');
       legend.textContent = `${conflict.kind === 'players' ? 'O‘yinchi' : 'Match'}: ${conflict.local?.name || conflict.remote?.name || conflict.id} · ${conflict.fields.join(', ')}`;
       fieldset.append(legend);
+      const diffs = this.describeConflict(conflict);
+      const table = document.createElement('table');
+      table.className = 'settings-diff';
+      const head = table.createTHead().insertRow();
+      for (const label of ['Maydon', 'Shu qurilma', 'Server']) {
+        const cell = document.createElement('th');
+        cell.scope = 'col'; cell.textContent = label; head.append(cell);
+      }
+      const body = table.createTBody();
+      diffs.forEach(change => {
+        const row = body.insertRow();
+        change.forEach(value => { row.insertCell().textContent = value; });
+      });
+      fieldset.append(table);
       ['local', 'remote'].forEach(side => {
         const label = document.createElement('label');
         const radio = document.createElement('input');
         radio.type = 'radio'; radio.name = `record-${index}`; radio.value = side; radio.required = true;
-        const detail = document.createElement('pre');
-        detail.textContent = conflict[side] ? JSON.stringify(conflict[side], null, 2) : 'O‘chirilgan';
-        label.append(radio, side === 'local' ? ' Shu qurilma' : ' Server', detail);
+        label.append(radio, side === 'local' ? ' Shu qurilmani saqlash' : ' Server nusxasini saqlash');
         fieldset.append(label);
       });
       form.append(fieldset);

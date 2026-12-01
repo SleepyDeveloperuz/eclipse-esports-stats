@@ -9,9 +9,10 @@ export class BatchUpload {
     this.generation = 0;
     this.busy = false;
     this.admin = app.authManager.isAdmin();
+    this.storageKey = 'eclipse:batch-work:' + (this.admin ? 'captain' : 'team');
     if (typeof window !== 'undefined') {
       window.addEventListener('beforeunload', e => {
-        if (this.items.some(i => i.state !== 'sent')) {
+        if (this.persistenceFailed && this.items.some(i => i.state !== 'sent')) {
           e.preventDefault();
           e.returnValue = '';
         }
@@ -30,7 +31,7 @@ export class BatchUpload {
         <div class="submission-mode-switch" role="group" aria-label="Match kiritish usuli">
           <button type="button" class="btn btn-secondary" data-mode-single><i class="fa-solid fa-camera"></i> Bitta match (AI Skaner)</button>
           <button type="button" class="btn btn-secondary active"><i class="fa-solid fa-layer-group"></i> Multi-match upload (3–10 rasm)</button>
-          <button type="button" class="btn btn-secondary" data-mode-manual><i class="fa-solid fa-keyboard"></i> Qo‘lda kiritish (Forma)</button>
+          ${this.admin ? '<button type="button" class="btn btn-secondary" data-mode-manual>Qo‘lda kiritish</button>' : ''}
         </div>
         <header class="batch-header">
           <div class="batch-header__nav">
@@ -205,7 +206,99 @@ export class BatchUpload {
     });
 
     this.bindDropzone();
+    this.restoreQueue();
     this.updateControls();
+  }
+
+  saveQueue() {
+    if (this.restoring) return;
+    try {
+      if (!this.items.length || this.items.every(item => item.state === 'sent')) {
+        sessionStorage.removeItem(this.storageKey);
+      } else {
+        sessionStorage.setItem(this.storageKey, JSON.stringify(this.items.map(item => ({
+          group: item.group, state: item.state, names: item.worker.imageNames,
+          draft: item.state === 'sent' ? null : item.worker.rawDraft(),
+          pendingSave: item.worker.pendingSave, mathReport: item.worker._mathReport, scanQuality: item.worker._scanQuality
+        }))));
+      }
+      this.persistenceFailed = false;
+    } catch {
+      this.persistenceFailed = true;
+      this.status('Navbatni shu tabda saqlab bo‘lmadi. Ish tugaguncha sahifani yopmang.');
+    }
+  }
+
+  restoreQueue() {
+    let saved;
+    try { saved = JSON.parse(sessionStorage.getItem(this.storageKey) || 'null'); } catch { return; }
+    if (!Array.isArray(saved) || !saved.length || this.items.length) return;
+    this.restoring = true;
+    try {
+      for (const entry of saved.slice(0, 5)) {
+        if (!entry?.group?.score || (!entry.draft && entry.state !== 'sent')) continue;
+        const files = [];
+        files[entry.group.score.index] = { name: entry.names?.[0] || '' };
+        if (entry.group.damage) files[entry.group.damage.index] = { name: entry.names?.[1] || '' };
+        this.addItem(entry.group, [], files, entry.draft?.fields?.practiceDate || today(), entry.draft?.fields?.practiceMatchType || 'ranked');
+        const item = this.items.at(-1);
+        if (entry.state === 'sent') {
+          this.markSent(item, 'Avval yuborilgan');
+          continue;
+        }
+        item.worker.restoreDraft(entry.draft);
+        item.worker.pendingSave = entry.pendingSave || null;
+        item.worker._mathReport = entry.mathReport || null;
+        item.worker._scanQuality = entry.scanQuality || null;
+        item.worker.imageNames = entry.names || ['', ''];
+        item.state = ['ready', 'review'].includes(entry.state) ? entry.state : 'waiting';
+        this.itemStatus(item, item.state === 'waiting' ? 'Qayta o‘qish uchun rasmni tanlang.' : 'Qoralama tiklandi');
+        this.showReplacementFiles(item);
+      }
+      if (this.items.length) {
+        this.setStep(3);
+        this.status('Navbat tiklandi. Oldin yuborilgan matchlar qayta yuborilmaydi.');
+      }
+    } finally { this.restoring = false; }
+  }
+
+  showReplacementFiles(item) {
+    const preview = item.root.querySelector('.batch-preview');
+    [item.group.score, item.group.damage].forEach((image, index) => {
+      if (!image) return;
+      const kind = index === 0 ? 'Scoreboard' : 'Data';
+      const label = document.createElement('label');
+      label.textContent = `${kind}${item.worker.imageNames[index] ? ' · ' + item.worker.imageNames[index] : ''}`;
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*,.heic,.heif';
+      input.className = 'form-input';
+      input.onchange = async () => {
+        const file = input.files[0];
+        if (!file || item.state === 'sent' || this.busy) return;
+        try {
+          const data = await this.imageData(file);
+          if (item.state === 'sent' || !item.root.isConnected || this.busy) return;
+          item.worker.images[index] = data;
+          item.worker.imageNames[index] = file.name;
+          item.worker.updateImageSlots();
+          this.saveQueue();
+          this.status(`${kind} rasmi tanlandi.`);
+        } catch (error) { this.status(error.message); }
+      };
+      label.append(input);
+      preview.append(label);
+    });
+  }
+
+  markSent(item, text) {
+    item.state = 'sent';
+    this.itemStatus(item, text);
+    item.worker.container.hidden = true;
+    item.root.querySelector('[data-edit]').disabled = true;
+    item.worker.images = [null, null];
+    item.root.querySelector('.batch-preview').replaceChildren();
+    this.saveQueue();
   }
 
   bindDropzone() {
@@ -331,8 +424,13 @@ export class BatchUpload {
 
   onAuthChange() {
     if (this.admin === this.app.authManager.isAdmin()) return;
+    this.saveQueue();
     this.admin = this.app.authManager.isAdmin();
-    if (this.container) { this.clear(); this.container.replaceChildren(); }
+    this.restoring = true;
+    try {
+      if (this.container) { this.clear(); this.container.replaceChildren(); }
+      this.storageKey = 'eclipse:batch-work:' + (this.admin ? 'captain' : 'team');
+    } finally { this.restoring = false; }
     if (document.getElementById('page-batch')?.classList.contains('active')) this.render();
   }
 
@@ -417,6 +515,7 @@ export class BatchUpload {
       if (filesInput) filesInput.value = '';
       this.onFilesSelected();
     }
+    this.saveQueue();
     this.status('Navbat tozalandi.');
     this.setStep(1);
     this.updateControls();
@@ -592,7 +691,7 @@ export class BatchUpload {
         <p data-item-status role="status">Navbatda</p>
       </div>
       <div class="batch-preview">
-        ${[group.score, group.damage].filter(Boolean).map((f, idx) => `
+        ${[group.score, group.damage].filter(f => f && images[f.index]).map((f, idx) => `
           <div class="batch-preview-card">
             <span class="batch-preview-tag">${idx === 0 ? 'Scoreboard' : 'Damage'}</span>
             <img src="${images[f.index]}" alt="${esc(files[f.index]?.name || 'Skrinshot')}" loading="lazy" decoding="async">
@@ -606,9 +705,10 @@ export class BatchUpload {
     const worker = new window.SubmissionManager(this.app.authManager, this.app.dataStore, this.app.heroDb, this.app.cloudSync);
     worker.container = root.querySelector('.batch-worker');
     worker.container.innerHTML = worker.formMarkup();
-    worker.saveDraft = () => { worker.formDirty = true; };
+    worker.saveDraft = () => { worker.formDirty = true; this.saveQueue(); };
     worker.clearSavedDraft = () => {};
-    worker.draftKey = () => 'eclipse_batch_memory_only';
+    worker.draftKey = () => 'eclipse_batch_item';
+    worker.persistPendingSave = () => this.saveQueue();
     worker.readImage = () => { this.status('Rasmni almashtirish uchun yangi batch oching — Battle ID juftligi saqlanadi.'); };
     worker.bindForm();
     worker.submitForm = e => {
@@ -689,12 +789,14 @@ export class BatchUpload {
     worker.container.addEventListener('input', markReview);
 
     this.updateControls();
+    this.saveQueue();
   }
 
   itemStatus(item, text) {
     const p = item.root.querySelector('[data-item-status]');
     if (p) p.textContent = text;
     item.root.dataset.state = item.state;
+    this.saveQueue();
     const indicator = item.root.querySelector('[data-status-indicator]');
     if (indicator) {
       indicator.className = `batch-status-pill is-${item.state}`;
@@ -713,7 +815,7 @@ export class BatchUpload {
   async scan(generation) {
     for (const item of this.items) {
       if (generation !== this.generation) break;
-      if (!['waiting', 'error'].includes(item.state)) continue;
+      if (!['waiting', 'error'].includes(item.state) || !item.worker.images[0] || (item.group.damage && !item.worker.images[1])) continue;
       item.state = 'scanning';
       this.itemStatus(item, 'AI raqamlarni o‘qimoqda va hero ikonkalari bilan solishtirmoqda…');
       await item.worker.scanImages({ automatic: true });
@@ -757,25 +859,18 @@ export class BatchUpload {
         if (item.group.result && payload.draft.result !== item.group.result && !confirm('Natija skrinshot juftligidan farq qiladi. Qo‘lda tuzatilgan natija yuborilsinmi?')) continue;
         controls.forEach(([el]) => { el.disabled = true; });
         const result = await item.worker.saveRequest('POST', { ...payload, ...(this.app.authManager.isAdmin() ? { action: 'save' } : {}) });
-        item.state = 'sent';
+        if (!item.root.isConnected) break;
         sent++;
-        this.itemStatus(item, result.match ? 'Saqlandi · statistikaga qo‘shildi' : result.reviewRequired ? 'Captain navbatida · ehtimoliy takror tekshiruvi' : 'Captain tasdig‘iga yuborildi');
-        item.worker.container.hidden = true;
-        item.root.querySelector('[data-edit]').disabled = true;
-        item.worker.images = [null, null];
-        item.root.querySelector('.batch-preview').replaceChildren();
+        this.markSent(item, result.match ? 'Saqlandi · statistikaga qo‘shildi' : result.reviewRequired ? 'Captain navbatida · ehtimoliy takror tekshiruvi' : 'Captain tasdig‘iga yuborildi');
       } catch (e) {
+        if (!item.root.isConnected) break;
         controls.forEach(([el, disabled]) => { el.disabled = disabled; });
         this.itemStatus(item, e.message);
         if (['DUPLICATE_SUBMISSION'].includes(e.code)) {
-          item.state = 'sent';
-          item.worker.images = [null, null];
-          item.root.querySelector('.batch-preview').replaceChildren();
-          item.worker.container.hidden = true;
-          item.root.querySelector('[data-edit]').disabled = true;
-          this.itemStatus(item, 'Bu match oldin yuborilgan. Yangi nusxa yaratilmagan.');
+          this.markSent(item, 'Bu match oldin yuborilgan. Yangi nusxa yaratilmagan.');
         } else {
           item.state = 'review';
+          this.itemStatus(item, e.message);
           if ([401, 429, 503].includes(e.status)) break;
         }
       }
